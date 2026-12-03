@@ -1,0 +1,13 @@
+{
+  "name": "grove-study",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Grove — Interactive radial mind-mapping and active-recall study workspace",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438"
+  }
+}

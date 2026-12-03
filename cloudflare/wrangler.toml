@@ -1,0 +1,9 @@
+name = "grove-study-sync"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Create your KV namespace with: npx wrangler kv namespace create GROVE_KV
+# Then replace the id below and set your personal token with: npx wrangler secret put SYNC_SECRET
+[[kv_namespaces]]
+binding = "GROVE_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

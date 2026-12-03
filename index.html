@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="cream-orange">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Grove — Study Mind Maps, Spaced Flashcards &amp; Quizzes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="appShell" class="app-shell">
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Study folders and maps">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-lockup">
+            <span id="brandMark" class="brand-mark"></span>
+            <span class="brand-name">Grove</span>
+          </div>
+          <button id="collapseSidebarBtn" type="button" class="icon-btn-sm" title="Hide sidebar" aria-label="Hide sidebar">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+
+        <div class="sidebar-cta-row">
+          <button id="newMapBtn" type="button" class="btn-new-map">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+            <span>New map</span>
+          </button>
+          <button id="importPdfQuickBtn" type="button" class="btn-import-mini" title="Import PDF or TXT document into Mind Map, Flashcards, or Quiz">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 11V3M8 3L5 6M8 3L11 6M3 12.5H13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+
+        <div class="sidebar-search-wrap">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.6"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <input id="globalSearchInput" type="search" class="sidebar-search" placeholder="Search maps or terms…" autocomplete="off" />
+          <div id="searchResultsPopover" class="search-results hidden" role="listbox"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-section-bar">
+        <span class="sidebar-section-title">My maps</span>
+        <button id="newFolderBtn" type="button" class="btn-add-folder" title="Add new subject folder">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span>Folder</span>
+        </button>
+      </div>
+
+      <div class="sidebar-filter-row" role="tablist" aria-label="Filter study maps">
+        <button type="button" class="sb-filter-btn is-active" data-sb-filter="active">Active</button>
+        <button type="button" class="sb-filter-btn" data-sb-filter="mastered">Mastered</button>
+        <button type="button" class="sb-filter-btn" data-sb-filter="archive">Archive</button>
+      </div>
+
+      <nav id="folderTree" class="folder-tree" aria-label="Folders"></nav>
+
+      <div class="sidebar-footer">
+        <div id="sidebarAccountRow" class="sidebar-account-row" role="button" tabindex="0" title="Account & Cloud Sync Settings"></div>
+        <div id="sidebarStats" class="sidebar-stats"></div>
+        <div class="sidebar-footer-actions">
+          <button id="sidebarSettingsBtn" type="button" class="sb-foot-btn" title="Open Settings (Themes, AI API, Sync)">
+            <span id="sidebarApiDot" class="status-dot"></span>
+            <span>Settings</span>
+          </button>
+          <button id="sidebarExportBtn" type="button" class="sb-foot-btn" title="Export Mind Map or Backup">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M8 2.5V10M8 10L5 7M8 10L11 7M3 12.5H13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Export</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="workspace-main">
+      <!-- Top Header Bar -->
+      <header class="top-header">
+        <div class="header-left">
+          <button id="expandSidebarBtn" type="button" class="icon-btn-sm hidden" title="Show sidebar" aria-label="Show sidebar">
+            <svg width="17" height="17" viewBox="0 0 16 16" fill="none"><path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
+
+          <div class="breadcrumb" id="headerBreadcrumb">
+            <span id="crumbFolder" class="crumb-folder">AP U.S. History</span>
+            <span class="crumb-sep">/</span>
+            <button id="crumbMapBtn" type="button" class="crumb-map" title="Click to rename this study map">Industrial capitalism</button>
+            <input id="crumbMapInput" type="text" class="crumb-map-input hidden" aria-label="Map title" />
+            <span id="mapStatusBadge" class="completed-pill hidden"></span>
+          </div>
+        </div>
+
+        <!-- Dedicated Page Navigation -->
+        <div class="header-center">
+          <nav class="mode-segmented" role="tablist" aria-label="App pages">
+            <button type="button" class="mode-tab is-active" data-view-mode="map">Mind Map</button>
+            <button type="button" class="mode-tab" data-view-mode="flashcards">Flashcards</button>
+            <button type="button" class="mode-tab" data-view-mode="quiz">Quiz</button>
+            <button type="button" class="mode-tab" data-view-mode="settings">Settings</button>
+          </nav>
+        </div>
+
+        <div class="header-right">
+          <!-- Spaced Retention & Map Status Pill -->
+          <button id="mapSrsStatusBtn" type="button" class="header-progress-btn" title="Spaced Retention schedule, Mastery, or Retire/Archive">
+            <span class="progress-ring-wrap" id="headerProgressRing"></span>
+            <span id="headerProgressText">0/0</span>
+          </button>
+
+          <!-- In-App Spaced Review Reminders Bell -->
+          <div class="reminder-wrap">
+            <button id="remindersBellBtn" type="button" class="header-pill-btn" title="Spaced Retention Due Review Reminders">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2.2C5.7 2.2 4 4 4 6.4V9.4L2.7 11.2H13.3L12 9.4V6.4C12 4 10.3 2.2 8 2.2Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><path d="M6.4 12.8C6.8 13.6 7.4 14 8 14C8.6 14 9.2 13.6 9.6 12.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+              <span id="remindersCountBadge" class="bell-count hidden">0</span>
+            </button>
+            <div id="remindersPopover" class="reminders-popover hidden"></div>
+          </div>
+
+          <!-- Compact Pomodoro Pill -->
+          <button id="pomodoroBtn" type="button" class="header-pill-btn" title="Study Timer — Click to start/pause, Shift+click to cycle 25m / 15m / 5m">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8.5" r="5.5" stroke="currentColor" stroke-width="1.5"/><path d="M8 5.5V8.7L10.2 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M6.5 1.8H9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <span id="pomodoroLabel">25:00</span>
+          </button>
+
+          <!-- AI Studio Quick Button -->
+          <button id="aiStudioBtn" type="button" class="header-ai-btn" title="AI Studio (Claude, OpenAI, Gemini)">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 1.8l1.5 4L13.5 7.3l-4 1.5L8 12.8l-1.5-4-4-1.5 4-1.5L8 1.8z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+            <span>AI</span>
+          </button>
+
+          <div id="saveStatus" class="save-status" title="Auto-saved locally & synced">
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none"><path d="M5.5 15.2H14.8C16.7 15.2 18.2 13.7 18.2 11.9C18.2 10.2 17 8.8 15.3 8.6C14.7 5.8 12.2 3.8 9.2 3.8C5.9 3.8 3.2 6.3 3 9.5C1.8 10 1.2 11.2 1.2 12.5C1.2 14.1 2.5 15.2 4.2 15.2H5.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M7.3 10.6L9.1 12.4L12.9 8.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="saveStatusText">Saved</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- Dedicated Pages Stage -->
+      <div class="stage-body">
+        <!-- PAGE 1: Mind Map Canvas -->
+        <main id="mapView" class="map-view">
+          <div id="canvasViewport" class="canvas-viewport">
+            <div id="canvasWorld" class="canvas-world">
+              <svg id="edgesSvg" class="edges-svg" overflow="visible"></svg>
+              <div id="nodesLayer" class="nodes-layer"></div>
+            </div>
+          </div>
+
+          <!-- Top-Center Contextual Banners -->
+          <div id="blindRecallBanner" class="blind-recall-banner hidden">
+            <span>👁️ <strong>Blind Recall Mode</strong> — Click hidden leaves to test memory &amp; reveal.</span>
+            <button id="revealAllBtn" type="button" class="banner-link-btn">Reveal all</button>
+            <button id="exitBlindBtn" type="button" class="banner-link-btn">Exit</button>
+          </div>
+
+          <div id="mapStatusBanner" class="completed-banner hidden">
+            <span id="mapStatusBannerText"></span>
+            <button id="restoreMapBannerBtn" type="button" class="banner-link-btn">Restore to Active</button>
+          </div>
+
+          <!-- Per-Map Spaced Retention Mini Chip (top-left of canvas) -->
+          <div id="mapSrsChip" class="map-srs-chip" title="Click to toggle Spaced Retention or launch review"></div>
+
+          <!-- Selected-Node Contextual Dock (zero overlap with nodes!) -->
+          <div id="selectedNodeDock" class="selected-node-dock hidden" role="toolbar" aria-label="Selected concept actions"></div>
+
+          <!-- Bottom-Center Floating Canvas Toolbar -->
+          <div class="canvas-toolbar" role="toolbar" aria-label="Canvas controls">
+            <button id="toolSelectBtn" type="button" class="ct-btn is-active" title="Select & edit nodes (V)" aria-label="Select tool">
+              <svg width="16" height="16" viewBox="0 0 18 18" fill="none"><path d="M4.2 2.8L13.8 8.9L9.4 10.1L7.2 14.5L4.2 2.8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+            </button>
+            <button id="toolPanBtn" type="button" class="ct-btn" title="Pan canvas (H)" aria-label="Pan tool">
+              <svg width="16" height="16" viewBox="0 0 18 18" fill="none"><path d="M6.5 9V4.5C6.5 3.9 7 3.5 7.5 3.5C8 3.5 8.5 3.9 8.5 4.5V8.2M8.5 8.2V3.8C8.5 3.2 9 2.8 9.5 2.8C10 2.8 10.5 3.2 10.5 3.8V8.2M10.5 8.2V4.8C10.5 4.2 11 3.8 11.5 3.8C12 3.8 12.5 4.2 12.5 4.8V9.2M12.5 9.2V6.3C12.5 5.8 13 5.4 13.5 5.4C14 5.4 14.5 5.8 14.5 6.3V11C14.5 13.5 12.5 15.2 9.8 15.2H8.8C6.9 15.2 5.4 14 4.7 12.2L3.5 9.3C3.3 8.7 3.6 8.1 4.2 7.9C4.7 7.8 5.2 8 5.5 8.5L6.5 10" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+
+            <span class="ct-divider"></span>
+
+            <button id="zoomOutBtn" type="button" class="ct-btn" title="Zoom out (-)" aria-label="Zoom out">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            </button>
+            <button id="zoomResetBtn" type="button" class="ct-zoom-label" title="Fit mind map to screen (0)">100%</button>
+            <button id="zoomInBtn" type="button" class="ct-btn" title="Zoom in (+)" aria-label="Zoom in">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            </button>
+
+            <span class="ct-divider"></span>
+
+            <button id="tidyLayoutBtn" type="button" class="ct-btn" title="Auto-tidy layout & fit view" aria-label="Auto-tidy layout">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M2.5 6V3.5H5M11 3.5H13.5V6M13.5 10V12.5H11M5 12.5H2.5V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button id="blindRecallBtn" type="button" class="ct-btn" title="Blind Recall Mode (B)" aria-label="Blind Recall Mode">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M1.8 8C3.2 5.2 5.4 3.8 8 3.8C10.6 3.8 12.8 5.2 14.2 8C12.8 10.8 10.6 12.2 8 12.2C5.4 12.2 3.2 10.8 1.8 8Z" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.5"/></svg>
+            </button>
+            <button id="undoBtn" type="button" class="ct-btn" title="Undo (Cmd/Ctrl+Z)" aria-label="Undo">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M5.5 4.2L2.5 7.2L5.5 10.2M3 7.2H9.8C11.8 7.2 13.3 8.5 13.3 10.3C13.3 11.7 12.2 12.8 10.6 12.8H8.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button id="toggleInspectorBtn" type="button" class="ct-btn" title="Concept details & definition drawer (Space)" aria-label="Toggle concept inspector">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M9.8 2.5V13.5" stroke="currentColor" stroke-width="1.5"/></svg>
+            </button>
+          </div>
+
+          <!-- Bottom-Right Interactive Minimap Card -->
+          <div class="minimap-card" title="Click or drag to pan around the mind map">
+            <svg id="minimapSvg" class="minimap-svg"></svg>
+          </div>
+        </main>
+
+        <!-- PAGE 2: Dedicated Flashcards (Anki-Style SRS + PDF/TXT Labeler) -->
+        <section id="flashcardsView" class="dedicated-page hidden" aria-label="Flashcards study page"></section>
+
+        <!-- PAGE 3: Dedicated Quiz Studio (MCQ + Free Response + Wrong-Answer Drill) -->
+        <section id="quizView" class="dedicated-page hidden" aria-label="Quiz mode page"></section>
+
+        <!-- PAGE 4: Dedicated Settings Page (Themes, AI API, Google/Cloudflare Sync, SRS, Archive) -->
+        <section id="settingsView" class="dedicated-page hidden" aria-label="Settings page"></section>
+
+        <!-- Slide-Over Concept Details Inspector (Mind Map page) -->
+        <aside id="conceptInspector" class="concept-inspector" aria-label="Concept details and definition" aria-hidden="true"></aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reusable Modal Backdrop -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modalDialog" class="modal-dialog"></div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
