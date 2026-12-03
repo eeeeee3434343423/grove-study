@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 4173);
 const HOST = process.env.HOST || '127.0.0.1';
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = path.join(ROOT_DIR, 'data');
 const WORKSPACE_FILE = path.join(DATA_DIR, 'workspace.json');
 
 const MIME_TYPES = {
@@ -243,9 +244,9 @@ const server = http.createServer(async (req, res) => {
   if (relPath === '/') relPath = '/index.html';
 
   const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-  const fullPath = path.join(__dirname, safePath);
+  const fullPath = path.join(ROOT_DIR, safePath);
 
-  if (!fullPath.startsWith(__dirname) || safePath.startsWith('data')) {
+  if (!fullPath.startsWith(ROOT_DIR) || safePath.startsWith('data')) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     res.end('Forbidden');
     return;
