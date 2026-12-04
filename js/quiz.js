@@ -69,6 +69,7 @@ export class QuizPageView {
     this.labelFilter = 'all';
     this.subtreeNodeIds = null; // Optional branch/sub-branch scope from Mind Map focus mode
     this.branchTitle = '';
+    this.includeBranchHeaders = false; // Skip root & grouping branch names by default
     this.format = 'mixed'; // 'mixed' | 'mcq' | 'free'
     this.questionCount = 6;
     this.timerMinutes = 0; // 0 = off
@@ -184,19 +185,34 @@ export class QuizPageView {
     }
 
     const map = this.store.state.maps[this.sourceId];
-    if (!map) return { title: 'Mind Map', key: 'none', labels: [], items: [] };
-    const all = Object.values(map.nodes || {}).map((n) => ({
-      id: n.id,
-      nodeId: n.id,
-      mapId: map.id,
-      title: n.title,
-      definition: n.answer || n.definition || n.notes || '',
-      question: n.question || '',
-      example: n.example || '',
-      notes: n.notes || '',
-      mnemonic: n.mnemonic || '',
-      label: n.parentId && map.nodes[n.parentId] ? map.nodes[n.parentId].title : 'Core',
-    }));
+    if (!map) return { title: 'Mind Map', key: 'none', labels: [], items: [], excludedBranchesCount: 0 };
+
+    const isStructuralBranch = (n) => {
+      const hasChildren = (n.children || []).some((cid) => Boolean(map.nodes[cid]));
+      const isRoot = n.id === map.rootId;
+      const hasExplicitQa = Boolean((n.question || '').trim() && (n.answer || '').trim());
+      return (isRoot || hasChildren) && !hasExplicitQa;
+    };
+
+    const all = Object.values(map.nodes || {}).map((n) => {
+      const hasChildren = (n.children || []).some((cid) => Boolean(map.nodes[cid]));
+      const cleanDef = (n.answer || n.definition || n.notes || '').replace(/\s+/g, ' ').trim();
+      return {
+        id: n.id,
+        nodeId: n.id,
+        mapId: map.id,
+        title: (n.title || '').trim(),
+        definition: cleanDef,
+        question: (n.question || '').trim(),
+        example: (n.example || '').trim(),
+        notes: (n.notes || '').trim(),
+        mnemonic: (n.mnemonic || '').trim(),
+        isRoot: n.id === map.rootId,
+        hasChildren,
+        isBranchHeader: isStructuralBranch(n),
+        label: n.parentId && map.nodes[n.parentId] ? map.nodes[n.parentId].title : 'Core',
+      };
+    });
 
     let scoped = all;
     if (this.subtreeNodeIds?.length) {
@@ -205,13 +221,24 @@ export class QuizPageView {
       if (branchItems.length) scoped = branchItems;
     }
 
-    const filtered = this.labelFilter === 'all' ? scoped : scoped.filter((x) => x.label === this.labelFilter);
+    // By default, exclude root & grouping/category branch names (e.g. "Acts") so quizzes test actual concepts!
+    // Gracefully keep everything only if the selected scope has zero leaf concepts.
+    const leafOnly = scoped.filter((x) => !x.isBranchHeader);
+    const quizCandidates =
+      !this.includeBranchHeaders && leafOnly.length > 0 ? leafOnly : scoped;
+    const excludedBranchesCount = scoped.length - quizCandidates.length;
+
+    const filtered =
+      this.labelFilter === 'all'
+        ? quizCandidates
+        : quizCandidates.filter((x) => x.label === this.labelFilter);
     return {
       title: this.branchTitle ? `${map.title} › ${this.branchTitle}` : map.title,
       key: `map:${map.id}`,
       map,
-      labels: [...new Set(scoped.map((x) => x.label))],
+      labels: [...new Set(quizCandidates.map((x) => x.label))],
       items: filtered,
+      excludedBranchesCount,
     };
   }
 
@@ -271,17 +298,23 @@ export class QuizPageView {
           };
         }
 
-        // Build MCQ with distractors (pull from full map if branch has < 4 items)
+        // Build MCQ with distractors (pull from other leaf study concepts on map, NEVER branch headers or root!)
         let distractorPool = sourceItems.filter((o) => o.id !== item.id);
         if (distractorPool.length < 3 && pool.map) {
-          const mapExtras = Object.values(pool.map.nodes || {})
-            .filter((n) => n.id !== item.id && !distractorPool.some((d) => d.id === n.id))
+          const allMapNodes = Object.values(pool.map.nodes || {});
+          const leafExtras = allMapNodes
+            .filter((n) => {
+              if (n.id === item.id || n.id === pool.map.rootId) return false;
+              if (distractorPool.some((d) => d.id === n.id)) return false;
+              const hasKids = (n.children || []).some((cid) => Boolean(pool.map.nodes[cid]));
+              return !hasKids || this.includeBranchHeaders;
+            })
             .map((n) => ({
               id: n.id,
-              title: n.title,
-              definition: n.answer || n.definition || n.notes || '',
+              title: (n.title || '').trim(),
+              definition: (n.answer || n.definition || n.notes || '').replace(/\s+/g, ' ').trim(),
             }));
-          distractorPool = [...distractorPool, ...mapExtras];
+          distractorPool = [...distractorPool, ...leafExtras];
         }
         const distractors = shuffle(distractorPool).slice(0, 3);
         while (distractors.length < 3) {
@@ -293,6 +326,7 @@ export class QuizPageView {
         }
         const opts = shuffle([item, ...distractors]);
         const correctIndex = opts.findIndex((o) => o.id === item.id);
+        const cleanPromptDef = (item.definition || item.title || '').replace(/\s+/g, ' ').trim();
 
         return {
           type: 'mcq',
@@ -303,14 +337,14 @@ export class QuizPageView {
           conceptTitle: item.title,
           question: item.question
             ? item.question
-            : `Which concept best matches this description?\n“${item.definition || item.title}”`,
+            : `Which concept best matches this description?\n“${cleanPromptDef}”`,
           options: opts.map((o) => (item.question ? o.definition || o.title : o.title)),
           optionMeta: opts.map((o) => ({ title: o.title, def: o.definition })),
           correctIndex,
           correctAnswerText: item.question ? item.definition || item.title : item.title,
           explanation: item.example
-            ? `${item.title}: ${item.definition} (Example: ${item.example})`
-            : `${item.title}: ${item.definition}`,
+            ? `${item.title}: ${cleanPromptDef} (Example: ${item.example})`
+            : `${item.title}: ${cleanPromptDef}`,
         };
       });
     }
@@ -925,6 +959,17 @@ export class QuizPageView {
               `
               : ''
           }
+
+          ${
+            this.sourceType === 'map'
+              ? `
+                <label class="checkbox-row">
+                  <input type="checkbox" id="quizIncludeBranchesChk" ${this.includeBranchHeaders ? 'checked' : ''} />
+                  <span>Include category branch &amp; root headers ${pool.excludedBranchesCount ? `(${pool.excludedBranchesCount} skipped by default so you’re only quizzed on actual concepts)` : '(off by default)'}</span>
+                </label>
+              `
+              : ''
+          }
         </div>
 
         <div class="policy-notice mt-10">
@@ -1332,6 +1377,11 @@ export class QuizPageView {
         this.labelFilter = b.dataset.qzLbl;
         this.render();
       });
+    });
+    this.containerEl.querySelector('#quizIncludeBranchesChk')?.addEventListener('change', (e) => {
+      this.includeBranchHeaders = Boolean(e.target.checked);
+      this.labelFilter = 'all';
+      this.render();
     });
 
     this.containerEl.querySelectorAll('[data-qz-opt]').forEach((b) => {

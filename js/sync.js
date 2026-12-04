@@ -352,9 +352,21 @@ export class GroveSyncManager {
       tokenResp = await requestToken(promptMode);
     } catch (err) {
       if (promptMode === '') {
-        tokenResp = await requestToken('select_account');
+        tokenResp = await requestToken('consent');
       } else {
         throw err;
+      }
+    }
+
+    // Verify Google Drive AppData scope was actually granted (granular consent checkbox!)
+    const grantedScopes = String(tokenResp?.scope || '');
+    if (grantedScopes && !grantedScopes.includes('drive.appdata')) {
+      tokenResp = await requestToken('consent');
+      const rechecked = String(tokenResp?.scope || '');
+      if (rechecked && !rechecked.includes('drive.appdata')) {
+        throw new Error(
+          'Google Drive permission was not checked on the sign-in screen. Please check the Google Drive box and try again.',
+        );
       }
     }
 
@@ -447,13 +459,34 @@ export class GroveSyncManager {
     this.saveConfig({ googleUser: null, provider: 'local' });
   }
 
+  async formatDriveError(res, actionLabel) {
+    let detail = '';
+    let reason = '';
+    try {
+      const json = await res.json();
+      detail = json?.error?.message || '';
+      reason = json?.error?.errors?.[0]?.reason || json?.error?.status || '';
+    } catch {
+      // Ignore parse error
+    }
+    if (res.status === 403) {
+      if (reason === 'accessNotConfigured' || /has not been used in project|is disabled/i.test(detail)) {
+        return 'Google Drive API is disabled in your Google Cloud project. Enable "Google Drive API" in Google Cloud Console → APIs & Services → Library, wait 30s, then try again.';
+      }
+      if (reason === 'insufficientPermissions' || /insufficient.*scope|permission/i.test(detail)) {
+        return 'Google Drive permission wasn’t granted. Click Sign Out, sign in again, and check the Google Drive AppData permission box.';
+      }
+    }
+    return detail ? `${actionLabel} (${res.status}): ${detail}` : `${actionLabel} (${res.status})`;
+  }
+
   async findDriveAppDataFileId() {
     const q = encodeURIComponent(`name='${DRIVE_FILENAME}' and trashed=false`);
     const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name,modifiedTime)&q=${q}`;
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${this.googleAccessToken}` },
     });
-    if (!res.ok) throw new Error(`Google Drive query failed (${res.status})`);
+    if (!res.ok) throw new Error(await this.formatDriveError(res, 'Google Drive query failed'));
     const data = await res.json();
     return data?.files?.[0]?.id || null;
   }
@@ -490,7 +523,7 @@ export class GroveSyncManager {
         },
         body,
       });
-      if (!res.ok) throw new Error(`Google Drive sync failed (${res.status})`);
+      if (!res.ok) throw new Error(await this.formatDriveError(res, 'Google Drive sync failed'));
 
       this.syncState.lastSyncedAt = new Date().toISOString();
       this.syncState.lastProvider = 'google';
@@ -519,7 +552,7 @@ export class GroveSyncManager {
       const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
         headers: { Authorization: `Bearer ${this.googleAccessToken}` },
       });
-      if (!res.ok) throw new Error(`Failed to download from Google Drive (${res.status})`);
+      if (!res.ok) throw new Error(await this.formatDriveError(res, 'Failed to download from Google Drive'));
       const data = await res.json();
       this.store.hydrateFromRemote(data);
       this.syncState.lastSyncedAt = new Date().toISOString();

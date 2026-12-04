@@ -422,7 +422,7 @@ export class GroveAiClient {
       .slice(0, 18)
       .map(
         (c) =>
-          `- ${c.title}: ${c.definition || c.back || c.notes || 'Key concept'}${c.example ? ` (Example: ${c.example})` : ''}`,
+          `- ${c.title}${c.label && c.label !== 'Core' ? ` [Category: ${c.label}]` : ''}: ${c.definition || c.back || c.notes || 'Key concept'}${c.example ? ` (Example: ${c.example})` : ''}`,
       )
       .join('\n');
     const modeRule =
@@ -434,7 +434,7 @@ export class GroveAiClient {
 
     const raw = await this.complete({
       systemPrompt:
-        `You are an expert exam writer designing conceptual active-recall questions. Generate ${count} high-quality study questions that test understanding (not trivial word matching). ${modeRule} Return ONLY a valid JSON array. ` +
+        `You are an expert exam writer designing conceptual active-recall questions. Generate ${count} high-quality study questions that test understanding of the concrete study concepts (NEVER quiz the student on folder/category/branch names themselves, and never make a category label an MCQ answer option). ${modeRule} Return ONLY a valid JSON array. ` +
         'For "mcq": {"type":"mcq","conceptTitle":"...","question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}. ' +
         'For "free": {"type":"free","conceptTitle":"...","question":"Clear conceptual short-answer question","modelAnswer":"Clear 1-3 sentence ideal answer","keyPoints":["Complete conceptual rubric criterion 1 (6-14 words)","Complete conceptual rubric criterion 2","Complete conceptual rubric criterion 3"],"explanation":"Brief takeaway"}.',
       userPrompt: `Topic: ${title}\nStudy material:\n${summary}`,
