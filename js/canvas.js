@@ -11,16 +11,8 @@ function svgEl(tag, attrs = {}) {
   return el;
 }
 
-export function getGroveMarkSvg(size = 22) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-    <path d="M14 23V13.5" stroke="#EA6A1F" stroke-width="2.7" stroke-linecap="round"/>
-    <path d="M14 14.2C14 10.7 11.4 8.6 7.8 7.4" stroke="#EA6A1F" stroke-width="2.7" stroke-linecap="round"/>
-    <path d="M14 14.2C14 10.7 16.6 8.6 20.2 7.4" stroke="#EA6A1F" stroke-width="2.7" stroke-linecap="round"/>
-    <circle cx="7.4" cy="7.2" r="2.9" fill="#EA6A1F"/>
-    <circle cx="20.6" cy="7.2" r="2.9" fill="#EA6A1F"/>
-    <circle cx="14" cy="23" r="2.2" fill="#EA6A1F"/>
-    <path d="M14 10.2C14 7.7 15.6 5.6 17.6 4.7C16.9 7.2 15.7 9.1 14 10.2Z" fill="#F59B56"/>
-  </svg>`;
+export function getGroveMarkSvg(size = 24) {
+  return `<img src="./assets/logo.png" alt="Ultro Studium" width="${size}" height="${size}" class="brand-logo-img" decoding="async" />`;
 }
 
 export class MindMapCanvas {

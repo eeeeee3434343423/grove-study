@@ -287,7 +287,8 @@ a:focus-visible,
   gap: 8px;
 }
 
-.brand-mark { display: inline-flex; align-items: center; justify-content: center; }
+.brand-mark { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.brand-logo-img { display: block; object-fit: contain; flex-shrink: 0; }
 
 .brand-name {
   font-size: 18px;
