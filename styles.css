@@ -290,10 +290,11 @@ a:focus-visible,
 .brand-mark { display: inline-flex; align-items: center; justify-content: center; }
 
 .brand-name {
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 800;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.03em;
   color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .sidebar-cta-row {

@@ -2,7 +2,7 @@
   "name": "grove-study",
   "version": "1.0.0",
   "private": true,
-  "description": "Grove — Interactive radial mind-mapping and active-recall study workspace",
+  "description": "Ultro Studium — Interactive radial mind-mapping and active-recall study workspace",
   "type": "module",
   "scripts": {
     "start": "node scripts/local-server.mjs"

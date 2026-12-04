@@ -124,7 +124,7 @@ export class SettingsPageView {
       <div class="settings-card">
         <div class="settings-card-head">
           <h3>Typography</h3>
-          <p>Grove uses <strong>Manrope</strong> with tabular numerals for timers, intervals, and progress rings.</p>
+          <p>Ultro Studium uses <strong>Manrope</strong> with tabular numerals for timers, intervals, and progress rings.</p>
         </div>
         <div class="typo-sample">
           <div class="typo-headline">Industrial capitalism — Active Recall &amp; Spaced Retention</div>

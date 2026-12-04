@@ -274,5 +274,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Grove Study server running at http://${HOST}:${PORT}`);
+  console.log(`Ultro Studium server running at http://${HOST}:${PORT}`);
 });

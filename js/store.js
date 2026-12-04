@@ -980,7 +980,7 @@ export class GroveStore {
         node.example ? `Example: ${node.example}` : '',
         node.mnemonic ? `Memory Hook: ${node.mnemonic}` : '',
       ].filter(Boolean);
-      const tag = (map.title || 'grove').replace(/\s+/g, '_');
+      const tag = (map.title || 'ultro_studium').replace(/\s+/g, '_');
       rows.push(`${clean(front)}\t${clean(backParts.join(' | '))}\t${clean(tag)}`);
     }
     return rows.join('\n');
@@ -993,7 +993,7 @@ export class GroveStore {
   importWorkspaceJSON(rawText) {
     const parsed = JSON.parse(rawText);
     if (!parsed || !Array.isArray(parsed.folders) || !parsed.maps) {
-      throw new Error('Invalid Grove workspace JSON file.');
+      throw new Error('Invalid Ultro Studium workspace JSON file.');
     }
     this.pushHistory();
     this.hydrateFromRemote(parsed);

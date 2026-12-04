@@ -376,7 +376,7 @@ export class GroveAiClient {
   async testConnection() {
     return this.complete({
       systemPrompt: 'You are a concise health-check assistant.',
-      userPrompt: 'Reply with exactly: Grove connected',
+      userPrompt: 'Reply with exactly: Ultro Studium connected',
       temperature: 0,
       maxTokens: 64,
     });
@@ -574,7 +574,7 @@ export class GroveAiClient {
       .join('\n');
     return this.complete({
       systemPrompt:
-        'You are Grove Study Tutor — warm, crisp, encouraging, and deeply accurate. Keep answers concise and tailored to active recall.',
+        'You are Ultro Studium Tutor — warm, crisp, encouraging, and deeply accurate. Keep answers concise and tailored to active recall.',
       userPrompt: `Current Mind Map: ${mapTitle}\nSelected Concept: ${selectedNode ? `${selectedNode.title} (${selectedNode.definition || 'no definition'})` : 'None'}\nOutline:\n${contextList}\n\nQuestion: ${userMessage}`,
       temperature: 0.5,
     });

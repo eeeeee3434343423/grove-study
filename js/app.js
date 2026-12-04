@@ -1959,7 +1959,7 @@ class GroveApp {
       this.showToast('Downloaded Anki TSV deck!');
     });
     document.getElementById('expJsonBtn').addEventListener('click', () => {
-      downloadFile(`grove-workspace-backup.json`, this.store.exportWorkspaceJSON(), 'application/json');
+      downloadFile(`ultro-studium-backup.json`, this.store.exportWorkspaceJSON(), 'application/json');
       this.showToast('Downloaded full JSON backup');
     });
     document.getElementById('openPdfFromExpBtn').addEventListener('click', () => {

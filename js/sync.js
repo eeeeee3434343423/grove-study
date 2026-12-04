@@ -547,7 +547,7 @@ export class GroveSyncManager {
     try {
       const fileId = await this.findDriveAppDataFileId();
       if (!fileId) {
-        throw new Error('No saved Grove workspace found in your Google Drive yet. Click "Sync Now" to upload.');
+        throw new Error('No saved Ultro Studium workspace found in your Google Drive yet. Click "Sync Now" to upload.');
       }
       const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
         headers: { Authorization: `Bearer ${this.googleAccessToken}` },

@@ -1,6 +1,6 @@
-# Grove — Interactive Study Mind Maps, Spaced Flashcards & Quizzes
+# Ultro Studium — Interactive Study Mind Maps, Spaced Flashcards & Quizzes
 
-Grove is a calm, interactive learning workspace designed for studying any subject through radial mind maps, Anki-style spaced repetition decks, MCQ + Free Response quizzes with wrong-answer drilling, PDF/TXT document section labeling, and optional official AI APIs.
+Ultro Studium is a calm, interactive learning workspace designed for studying any subject through radial mind maps, Anki-style spaced repetition decks, MCQ + Free Response quizzes with conceptual rubric grading and wrong-answer drilling, PDF/TXT document section labeling, and optional official AI APIs.
 
 ## Features
 - **Radial Mind Maps**: Color-coded branches, inline editing, drag-to-reparent, Blind Recall mode, live minimap, Concept Inspector with built-in Dictionary lookup & AI Explain, and Markdown / SVG / Anki TSV exports.
