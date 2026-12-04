@@ -125,7 +125,15 @@ class GroveApp {
 
     this.syncManager = new GroveSyncManager({
       store: this.store,
-      onStatusChange: () => this.renderAccountFooter(),
+      onStatusChange: () => {
+        this.renderAccountFooter();
+        if (this.viewMode === 'settings' && this.settingsPage.activeSection === 'sync') {
+          const activeTag = document.activeElement?.tagName;
+          if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+            this.settingsPage.render();
+          }
+        }
+      },
       onToast: (msg, opts) => this.showToast(msg, opts),
     });
     this.store.onAfterPersist = (st) => this.syncManager.pushAfterLocalSave(st);
@@ -224,6 +232,11 @@ class GroveApp {
 
     this.renderAll('init');
     requestAnimationFrame(() => this.canvas.fitToView(false));
+
+    if (this.syncManager.justPairedViaLink) {
+      this.setViewMode('settings', { settingsSection: 'sync' });
+      this.showToast('Google Sign-In linked to this device — click "Sign in with Google" to load your maps!');
+    }
   }
 
   applyTheme(themeId) {
@@ -381,6 +394,15 @@ class GroveApp {
       avatarHtml = user.picture
         ? `<img src="${escHtml(user.picture)}" alt="" class="sb-avatar" />`
         : `<span class="sb-avatar">${escHtml((user.name || 'G')[0])}</span>`;
+    } else if (user && this.syncManager.hasGoogleClientId()) {
+      title = user.name || user.email;
+      sub = 'Click to reconnect Google';
+      avatarHtml = user.picture
+        ? `<img src="${escHtml(user.picture)}" alt="" class="sb-avatar" />`
+        : `<span class="sb-avatar">${escHtml((user.name || 'G')[0])}</span>`;
+    } else if (this.syncManager.hasGoogleClientId()) {
+      title = 'Sign in with Google';
+      sub = '1-click Google Drive sync';
     } else if (cfg.provider === 'cloudflare' && cfg.cfWorkerUrl) {
       title = 'Cloudflare Sync';
       sub = 'KV sync configured';
@@ -667,9 +689,19 @@ class GroveApp {
     );
     this.el.newFolderBtn.addEventListener('click', () => this.openFolderModal());
 
-    this.el.sidebarAccountRow.addEventListener('click', () =>
-      this.setViewMode('settings', { settingsSection: 'sync' }),
-    );
+    this.el.sidebarAccountRow.addEventListener('click', async () => {
+      if (!this.syncManager.isGoogleSignedIn() && this.syncManager.hasGoogleClientId()) {
+        try {
+          const user = await this.syncManager.signInWithGoogle();
+          this.showToast(`Signed in as ${user.email}!`);
+        } catch (err) {
+          this.setViewMode('settings', { settingsSection: 'sync' });
+          this.showToast(err.message || 'Google Sign-In failed', { type: 'error' });
+        }
+        return;
+      }
+      this.setViewMode('settings', { settingsSection: 'sync' });
+    });
     this.el.sidebarSettingsBtn.addEventListener('click', () => this.setViewMode('settings'));
     this.el.sidebarExportBtn.addEventListener('click', () => this.openExportModal());
 

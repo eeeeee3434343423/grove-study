@@ -215,8 +215,13 @@ const server = http.createServer(async (req, res) => {
   const reqUrl = new URL(req.url || '/', `http://${HOST}:${PORT}`);
 
   if (reqUrl.pathname === '/api/health') {
+    const googleClientId = (
+      process.env.GOOGLE_CLIENT_ID ||
+      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+      ''
+    ).trim();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, relay: true, pdfParser: true, diskSync: true }));
+    res.end(JSON.stringify({ ok: true, relay: true, pdfParser: true, diskSync: true, googleClientId }));
     return;
   }
 

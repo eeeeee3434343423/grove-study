@@ -225,12 +225,15 @@ export class SettingsPageView {
     const signedIn = this.syncManager.isGoogleSignedIn();
     const user = cfg.googleUser;
     const currentOrigin = window.location.origin;
+    const effectiveClientId = this.syncManager.getEffectiveGoogleClientId();
+    const hasClientId = Boolean(effectiveClientId);
+    const fromServer = this.syncManager.isServerClientIdConfigured();
 
     return `
       <div class="settings-card">
         <div class="settings-card-head">
           <h2>Google Account Sign-In &amp; Drive Sync</h2>
-          <p>Sign in securely with your Google Account to sync all Mind Maps, Flashcards, and Spaced Retention progress to your private Google Drive AppData folder.</p>
+          <p>Sign in with your Google Account to sync all Mind Maps, Flashcards, and Spaced Retention progress across every device via your private Google Drive AppData folder.</p>
         </div>
 
         ${
@@ -250,26 +253,76 @@ export class SettingsPageView {
                   <button type="button" class="btn-soft btn-xs" id="syncGoogleSignOutBtn">Sign Out</button>
                 </div>
               </div>
-            `
-            : `
-              <div class="settings-form">
-                <div class="form-field">
-                  <label for="googleClientIdInput">Google Cloud Web OAuth Client ID</label>
-                  <input id="googleClientIdInput" type="text" class="form-control" value="${escHtml(cfg.googleClientId || '')}" placeholder="1234567890-abc...apps.googleusercontent.com" />
-                  <span class="form-help">
-                    In Google Cloud Console → APIs &amp; Services → Credentials → Create OAuth 2.0 Client ID (Web App), enable <strong>Google Drive API</strong>, and add <code>${escHtml(currentOrigin)}</code> under Authorized JavaScript Origins.
-                  </span>
-                </div>
 
-                <div class="settings-form-actions" style="justify-content:flex-start">
-                  <button type="button" class="btn-google-signin" id="googleSignInBtn">
-                    <svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.7 1.2 9.2 3.6l6.8-6.8C35.9 2.4 30.4 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.5-.8-3-.8-4.6s.3-3.1.8-4.6l-7.9-6.2C.9 16.5 0 20.1 0 24s.9 7.5 2.6 10.8l7.9-6.2z"/><path fill="#34A853" d="M24 48c6.4 0 11.9-2.1 15.8-5.8l-7.5-5.8c-2.1 1.4-4.8 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.2C6.5 42.6 14.6 48 24 48z"/></svg>
-                    <span>Sign in with Google</span>
-                  </button>
-                  <button type="button" class="btn-soft" id="copyOriginBtn">Copy Origin (${escHtml(currentOrigin)})</button>
+              <div class="policy-notice mt-10">
+                <strong>Use on Phone, Tablet &amp; Other PCs (No New Client ID Needed!):</strong>
+                ${
+                  fromServer
+                    ? 'Your app already has <code>GOOGLE_CLIENT_ID</code> configured server-wide — just open this site on any other device and click <strong>Sign in with Google</strong>!'
+                    : 'You never need to create a second Client ID. Copy your 1-click sign-in link below and open it on your other devices, or add <code>GOOGLE_CLIENT_ID</code> once in Vercel → Settings → Environment Variables so every device signs in automatically.'
+                }
+                <div class="settings-form-actions mt-8" style="justify-content:flex-start">
+                  <button type="button" class="btn-soft btn-xs" id="copyDeviceSignInLinkBtn">📱 Copy 1-Click Sign-In Link for Other Devices</button>
+                  <button type="button" class="btn-soft btn-xs" id="copyClientIdBtn">Copy Client ID</button>
                 </div>
               </div>
             `
+            : hasClientId
+              ? `
+                <div class="settings-form">
+                  <div class="policy-notice">
+                    <strong>✓ Google Sign-In Ready on This Device</strong>
+                    ${
+                      fromServer
+                        ? 'Configured app-wide via server environment (<code>GOOGLE_CLIENT_ID</code>). Click below to sign in and automatically load your synced workspace.'
+                        : 'Your existing Google Client ID is already saved here. Click below to sign in and automatically load or merge your Google Drive workspace.'
+                    }
+                  </div>
+
+                  <div class="settings-form-actions" style="justify-content:flex-start">
+                    <button type="button" class="btn-google-signin" id="googleSignInBtn">
+                      <svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.7 1.2 9.2 3.6l6.8-6.8C35.9 2.4 30.4 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.5-.8-3-.8-4.6s.3-3.1.8-4.6l-7.9-6.2C.9 16.5 0 20.1 0 24s.9 7.5 2.6 10.8l7.9-6.2z"/><path fill="#34A853" d="M24 48c6.4 0 11.9-2.1 15.8-5.8l-7.5-5.8c-2.1 1.4-4.8 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.2C6.5 42.6 14.6 48 24 48z"/></svg>
+                      <span>${user ? `Continue as ${escHtml(user.email || user.name)}` : 'Sign in with Google'}</span>
+                    </button>
+                    <button type="button" class="btn-soft" id="copyDeviceSignInLinkBtn">📱 Copy Link for Other Devices</button>
+                  </div>
+
+                  <details class="cf-deploy-details">
+                    <summary>Advanced: View or change Google OAuth Client ID</summary>
+                    <div class="form-field mt-8">
+                      <label for="googleClientIdInput">Google Cloud Web OAuth Client ID (same ID works on all devices)</label>
+                      <input id="googleClientIdInput" type="text" class="form-control" value="${escHtml(effectiveClientId)}" placeholder="1234567890-abc...apps.googleusercontent.com" />
+                      <span class="form-help">
+                        Tip: To skip pasting on any new device forever, add <code>GOOGLE_CLIENT_ID</code> = this exact ID in Vercel → Project Settings → Environment Variables and redeploy.
+                      </span>
+                    </div>
+                  </details>
+                </div>
+              `
+              : `
+                <div class="settings-form">
+                  <div class="policy-notice">
+                    <strong>Already set up Google Sign-In on your PC?</strong> Do <strong>not</strong> create a second Client ID!
+                    Either open the <strong>1-Click Sign-In Link</strong> copied from your PC, paste that exact same Client ID below once, or add <code>GOOGLE_CLIENT_ID</code> in Vercel Environment Variables so every device works automatically.
+                  </div>
+
+                  <div class="form-field">
+                    <label for="googleClientIdInput">Google Cloud Web OAuth Client ID</label>
+                    <input id="googleClientIdInput" type="text" class="form-control" value="${escHtml(cfg.googleClientId || '')}" placeholder="1234567890-abc...apps.googleusercontent.com" />
+                    <span class="form-help">
+                      First time only: in Google Cloud Console → Credentials → OAuth 2.0 Client ID (Web App), enable <strong>Google Drive API</strong> and add <code>${escHtml(currentOrigin)}</code> under Authorized JavaScript Origins. One Client ID works on every PC, phone, and tablet.
+                    </span>
+                  </div>
+
+                  <div class="settings-form-actions" style="justify-content:flex-start">
+                    <button type="button" class="btn-google-signin" id="googleSignInBtn">
+                      <svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.7 1.2 9.2 3.6l6.8-6.8C35.9 2.4 30.4 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.6c-.5-1.5-.8-3-.8-4.6s.3-3.1.8-4.6l-7.9-6.2C.9 16.5 0 20.1 0 24s.9 7.5 2.6 10.8l7.9-6.2z"/><path fill="#34A853" d="M24 48c6.4 0 11.9-2.1 15.8-5.8l-7.5-5.8c-2.1 1.4-4.8 2.3-8.3 2.3-6.3 0-11.6-4.2-13.5-9.9l-7.9 6.2C6.5 42.6 14.6 48 24 48z"/></svg>
+                      <span>Sign in with Google</span>
+                    </button>
+                    <button type="button" class="btn-soft" id="copyOriginBtn">Copy Origin (${escHtml(currentOrigin)})</button>
+                  </div>
+                </div>
+              `
         }
       </div>
 
@@ -513,11 +566,28 @@ npx wrangler deploy</pre>
       this.onToast?.(`Copied ${window.location.origin}`);
     });
 
+    this.containerEl.querySelector('#copyDeviceSignInLinkBtn')?.addEventListener('click', () => {
+      const link = this.syncManager.getShareableSignInLink();
+      if (!link) {
+        this.onToast?.('Enter your Google Client ID first.', { type: 'warn' });
+        return;
+      }
+      navigator.clipboard?.writeText(link);
+      this.onToast?.('Copied 1-click Sign-In link! Open it on your phone, tablet, or other PC.');
+    });
+
+    this.containerEl.querySelector('#copyClientIdBtn')?.addEventListener('click', () => {
+      const cid = this.syncManager.getEffectiveGoogleClientId();
+      if (!cid) return;
+      navigator.clipboard?.writeText(cid);
+      this.onToast?.('Copied Google OAuth Client ID (for Vercel GOOGLE_CLIENT_ID env var)');
+    });
+
     this.containerEl.querySelector('#googleSignInBtn')?.addEventListener('click', async () => {
       const cid = this.containerEl.querySelector('#googleClientIdInput')?.value || '';
       try {
         const user = await this.syncManager.signInWithGoogle(cid);
-        this.onToast?.(`Signed in as ${user.email} & synced to Google Drive!`);
+        this.onToast?.(`Signed in as ${user.email}!`);
         this.render();
       } catch (err) {
         this.onToast?.(err.message || 'Google Sign-In failed', { type: 'error' });
