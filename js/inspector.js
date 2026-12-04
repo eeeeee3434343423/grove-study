@@ -19,6 +19,8 @@ export class ConceptInspector {
     onRequestAiSettings,
     onToast,
     onAddChild,
+    onFocusBranch,
+    onZoomBranch,
   }) {
     this.panelEl = panelEl;
     this.store = store;
@@ -28,6 +30,8 @@ export class ConceptInspector {
     this.onRequestAiSettings = onRequestAiSettings;
     this.onToast = onToast;
     this.onAddChild = onAddChild;
+    this.onFocusBranch = onFocusBranch;
+    this.onZoomBranch = onZoomBranch;
 
     this.dictResult = null;
     this.dictNodeId = null;
@@ -190,10 +194,11 @@ export class ConceptInspector {
       </div>
 
       <div class="inspector-footer">
-        <button type="button" class="btn-soft" data-ins="add-child">+ Add sub-branch</button>
+        <button type="button" class="btn-soft" data-ins="add-child">+ Sub-branch</button>
+        <button type="button" class="btn-soft" data-ins="focus-branch" title="Full-screen focus this branch (F)">⛶ Full Screen</button>
         ${
           hasChildren
-            ? `<button type="button" class="btn-soft" data-ins="toggle-collapse">${node.collapsed ? 'Show children' : 'Hide children'}</button>`
+            ? `<button type="button" class="btn-soft" data-ins="toggle-collapse">${node.collapsed ? 'Show' : 'Hide'}</button>`
             : ''
         }
         ${
@@ -317,6 +322,10 @@ export class ConceptInspector {
           this.onClose?.();
         } else if (act === 'add-child') {
           this.onAddChild?.(nodeId);
+        } else if (act === 'focus-branch') {
+          this.onFocusBranch?.(nodeId);
+        } else if (act === 'zoom-branch') {
+          this.onZoomBranch?.(nodeId);
         } else if (act === 'toggle-collapse') {
           this.store.toggleNodeCollapse(nodeId);
         } else if (act === 'delete-node') {

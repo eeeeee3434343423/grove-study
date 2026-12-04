@@ -1,5 +1,5 @@
 import { BRANCH_COLORS } from './data.js';
-import { computeMapLayout } from './layout.js';
+import { computeMapLayout, computeSubtreeBounds } from './layout.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -35,6 +35,7 @@ export class MindMapCanvas {
     onOpenInspector,
     onRequestAiExpand,
     onDeleteNode,
+    onFocusInvalidated,
     onToast,
   }) {
     this.viewportEl = viewportEl;
@@ -47,6 +48,7 @@ export class MindMapCanvas {
     this.onOpenInspector = onOpenInspector;
     this.onRequestAiExpand = onRequestAiExpand;
     this.onDeleteNode = onDeleteNode;
+    this.onFocusInvalidated = onFocusInvalidated;
     this.onToast = onToast;
 
     this.tool = 'select'; // 'select' | 'pan'
@@ -56,6 +58,9 @@ export class MindMapCanvas {
     this.editingNodeId = null;
     this.revealedIds = new Set();
     this.layout = null;
+    this.focusRootId = null;
+    this.spotlightIds = new Set();
+    this.spotlightTimer = null;
 
     this.spaceHeld = false;
     this.isPanning = false;
@@ -74,8 +79,29 @@ export class MindMapCanvas {
     this.viewportEl.classList.toggle('is-pan-tool', tool === 'pan');
   }
 
+  setFocusRoot(nodeId) {
+    this.focusRootId = nodeId || null;
+    this.clearSpotlight();
+  }
+
+  getFocusRoot() {
+    return this.focusRootId;
+  }
+
+  clearSpotlight() {
+    if (this.spotlightTimer) {
+      clearTimeout(this.spotlightTimer);
+      this.spotlightTimer = null;
+    }
+    if (this.spotlightIds.size) {
+      this.spotlightIds.clear();
+      this.nodesLayer.querySelectorAll('.is-branch-spotlight').forEach((n) => n.classList.remove('is-branch-spotlight'));
+      this.edgesSvg.querySelectorAll('.is-branch-spotlight').forEach((e) => e.classList.remove('is-branch-spotlight'));
+    }
+  }
+
   setZoom(nextZoom, pivotClientX = null, pivotClientY = null) {
-    const clamped = Math.max(0.35, Math.min(2.0, Math.round(nextZoom * 100) / 100));
+    const clamped = Math.max(0.35, Math.min(2.6, Math.round(nextZoom * 100) / 100));
     const rect = this.viewportEl.getBoundingClientRect();
     const px = pivotClientX !== null ? pivotClientX - rect.left : rect.width / 2;
     const py = pivotClientY !== null ? pivotClientY - rect.top : rect.height / 2;
@@ -91,43 +117,92 @@ export class MindMapCanvas {
   }
 
   zoomIn() {
-    this.setZoom(this.zoom + 0.12);
+    this.setZoom(this.zoom + 0.14);
   }
 
   zoomOut() {
-    this.setZoom(this.zoom - 0.12);
+    this.setZoom(this.zoom - 0.14);
   }
 
-  fitToView(animate = false) {
-    if (!this.layout) return;
+  fitBounds(bounds, { animate = false, maxZoom = 1.04, minZoom = 0.45, padX = 72, padTop = 86, padBottom = 128 } = {}) {
+    if (!bounds) return;
     const rect = this.viewportEl.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
 
-    const { minX, maxX, minY, maxY } = this.layout.bounds;
-    const mapW = Math.max(260, maxX - minX);
-    const mapH = Math.max(180, maxY - minY);
-    const padX = 76;
-    const padY = 92;
+    const mapW = Math.max(220, bounds.maxX - bounds.minX);
+    const mapH = Math.max(120, bounds.maxY - bounds.minY);
+    const availW = Math.max(180, rect.width - padX * 2);
+    const availH = Math.max(140, rect.height - padTop - padBottom);
 
-    const scaleX = (rect.width - padX * 2) / mapW;
-    const scaleY = (rect.height - padY * 2) / mapH;
-    const fitZoom = Math.max(0.45, Math.min(1.04, Math.min(scaleX, scaleY)));
+    const scaleX = availW / mapW;
+    const scaleY = availH / mapH;
+    const fitZoom = Math.max(minZoom, Math.min(maxZoom, Math.min(scaleX, scaleY)));
 
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
+    const centerX = (bounds.minX + bounds.maxX) / 2;
+    const centerY = (bounds.minY + bounds.maxY) / 2;
+    const targetScreenY = padTop + availH / 2;
 
     if (animate) {
-      this.worldEl.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      this.worldEl.style.transition = 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)';
       setTimeout(() => {
         this.worldEl.style.transition = '';
-      }, 240);
+      }, 280);
     }
 
     this.zoom = Math.round(fitZoom * 100) / 100;
     this.panX = rect.width / 2 - centerX * this.zoom;
-    this.panY = rect.height / 2 - centerY * this.zoom - 12;
+    this.panY = targetScreenY - centerY * this.zoom;
     this.applyTransform();
     this.renderMinimap();
+  }
+
+  fitToView(animate = false) {
+    if (!this.layout) return;
+    const isFocused = Boolean(this.focusRootId);
+    this.fitBounds(this.layout.bounds, {
+      animate,
+      maxZoom: isFocused ? 1.42 : 1.04,
+      minZoom: 0.42,
+      padX: 72,
+      padTop: isFocused ? 104 : 84,
+      padBottom: 128,
+    });
+  }
+
+  zoomToBranch(nodeId, { animate = true } = {}) {
+    const map = this.store.getActiveMap();
+    if (!map || !this.layout || !map.nodes?.[nodeId]) return false;
+
+    const bounds = computeSubtreeBounds(this.layout, map, nodeId);
+    if (!bounds) {
+      this.focusNode(nodeId);
+      return false;
+    }
+
+    const maxZoom = bounds.count === 1 ? 1.85 : bounds.count <= 4 ? 1.58 : 1.38;
+    this.fitBounds(bounds, {
+      animate,
+      maxZoom,
+      minZoom: 0.45,
+      padX: 72,
+      padTop: 100,
+      padBottom: 132,
+    });
+
+    // Brief visual spotlight on the framed branch & its sub-branches
+    this.clearSpotlight();
+    this.spotlightIds = new Set(bounds.nodeIds);
+    for (const id of this.spotlightIds) {
+      const nodeEl = this.nodesLayer.querySelector(`.map-node[data-node-id="${id}"]`);
+      if (nodeEl) nodeEl.classList.add('is-branch-spotlight');
+    }
+    this.edgesSvg.querySelectorAll('.map-edge-path').forEach((edgeEl) => {
+      if (this.spotlightIds.has(edgeEl.dataset.edgeFrom) && this.spotlightIds.has(edgeEl.dataset.edgeTo)) {
+        edgeEl.classList.add('is-branch-spotlight');
+      }
+    });
+    this.spotlightTimer = setTimeout(() => this.clearSpotlight(), 1700);
+    return true;
   }
 
   focusNode(nodeId) {
@@ -170,8 +245,8 @@ export class MindMapCanvas {
     let shiftY = 0;
     if (screenRight > rect.width - pad) shiftX = rect.width - pad - screenRight;
     else if (screenLeft < pad) shiftX = pad - screenLeft;
-    if (screenBottom > rect.height - pad - 48) shiftY = rect.height - pad - 48 - screenBottom;
-    else if (screenTop < pad) shiftY = pad - screenTop;
+    if (screenBottom > rect.height - pad - 60) shiftY = rect.height - pad - 60 - screenBottom;
+    else if (screenTop < pad + 20) shiftY = pad + 20 - screenTop;
 
     if (Math.abs(shiftX) > 2 || Math.abs(shiftY) > 2) {
       this.worldEl.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
@@ -226,23 +301,34 @@ export class MindMapCanvas {
       this.lastMapId = map.id;
       this.editingNodeId = null;
       this.revealedIds.clear();
+      if (this.focusRootId) {
+        this.focusRootId = null;
+        this.onFocusInvalidated?.();
+      }
     }
 
-    this.layout = computeMapLayout(map);
+    if (this.focusRootId && !map.nodes[this.focusRootId]) {
+      this.focusRootId = null;
+      this.onFocusInvalidated?.();
+    }
+
+    this.layout = computeMapLayout(map, { focusRootId: this.focusRootId });
+    const isFocusedSubtree = Boolean(this.layout.focusRootId);
     const blindRecall = Boolean(this.store.state.settings.blindRecall);
 
     // Render SVG Bézier edges
     this.edgesSvg.innerHTML = '';
     for (const edge of this.layout.edges) {
+      const spotlighted = this.spotlightIds.has(edge.from) && this.spotlightIds.has(edge.to);
       const path = svgEl('path', {
         d: edge.d,
         fill: 'none',
         stroke: edge.color,
-        'stroke-width': '2.65',
+        'stroke-width': isFocusedSubtree ? '2.9' : '2.65',
         'stroke-linecap': 'round',
         'data-edge-from': edge.from,
         'data-edge-to': edge.to,
-        class: 'map-edge-path',
+        class: spotlighted ? 'map-edge-path is-branch-spotlight' : 'map-edge-path',
       });
       this.edgesSvg.appendChild(path);
     }
@@ -250,22 +336,28 @@ export class MindMapCanvas {
     // Render nodes
     this.nodesLayer.innerHTML = '';
     const selectedId = map.selectedNodeId;
+    const theme = this.store.state.settings.theme || 'cream-orange';
+    const isDark = theme === 'dark' || theme === 'blue-black' || theme === 'orange-black';
 
     for (const item of Object.values(this.layout.nodes)) {
-      const { node, depth, x, y, width, height, colorKey, hiddenCount } = item;
+      const { node, depth, x, y, width, height, colorKey, hiddenCount, isFocusedRoot } = item;
       const isSelected = node.id === selectedId;
       const isEditing = node.id === this.editingNodeId;
       const isRoot = depth === 0;
       const palette = BRANCH_COLORS[colorKey] || BRANCH_COLORS.sage;
 
+      // In Focus Branch mode, Blind Recall cloaks depth >= 1 children so you can recall the branch's sub-items!
+      const cloakDepth = isFocusedSubtree ? 1 : 2;
       const isCloaked =
-        blindRecall && depth >= 2 && !isEditing && !this.revealedIds.has(node.id);
+        blindRecall && depth >= cloakDepth && !isEditing && !this.revealedIds.has(node.id);
 
       const el = document.createElement('div');
       el.className = [
         'map-node',
         isRoot ? 'is-root' : depth === 1 ? 'is-branch' : 'is-leaf',
+        isFocusedRoot ? 'is-focus-root' : '',
         isSelected ? 'is-selected' : '',
+        this.spotlightIds.has(node.id) ? 'is-branch-spotlight' : '',
         node.mastery === 'mastered' ? 'is-mastered' : '',
         isCloaked ? 'is-cloaked' : '',
       ]
@@ -277,15 +369,13 @@ export class MindMapCanvas {
       el.style.width = `${width}px`;
       el.style.minHeight = `${height}px`;
 
-      if (!isRoot) {
-        const theme = this.store.state.settings.theme || 'cream-orange';
-        const isDark = theme === 'dark' || theme === 'blue-black' || theme === 'orange-black';
+      if (!isRoot || isFocusedRoot) {
         const bg = isDark
-          ? depth === 1 ? palette.darkBranchBg : palette.darkLeafBg
-          : depth === 1 ? palette.branchBg : palette.leafBg;
+          ? depth <= 1 ? palette.darkBranchBg : palette.darkLeafBg
+          : depth <= 1 ? palette.branchBg : palette.leafBg;
         const border = isDark
-          ? depth === 1 ? palette.darkBranchBorder : palette.darkLeafBorder
-          : depth === 1 ? palette.branchBorder : palette.leafBorder;
+          ? depth <= 1 ? palette.darkBranchBorder : palette.darkLeafBorder
+          : depth <= 1 ? palette.branchBorder : palette.leafBorder;
         el.style.setProperty('--node-bg', bg);
         el.style.setProperty('--node-border', border);
         el.style.setProperty('--node-accent', palette.line);
@@ -295,11 +385,16 @@ export class MindMapCanvas {
       const body = document.createElement('div');
       body.className = 'map-node-body';
 
-      if (isRoot) {
+      if (isRoot && !isFocusedRoot) {
         const mark = document.createElement('span');
         mark.className = 'root-brand-mark';
         mark.innerHTML = getGroveMarkSvg(24);
         body.appendChild(mark);
+      } else if (isFocusedRoot) {
+        const dot = document.createElement('span');
+        dot.className = 'focus-root-dot';
+        dot.style.background = palette.line;
+        body.appendChild(dot);
       }
 
       if (isEditing) {
@@ -332,15 +427,15 @@ export class MindMapCanvas {
 
       el.appendChild(body);
 
-      // Subtle definition dot when node has rich study info (and not root)
-      if (!isRoot && !isCloaked && (node.definition || node.notes || node.example)) {
+      // Subtle definition dot when node has rich study info (and not map root)
+      if ((!isRoot || isFocusedRoot) && !isCloaked && (node.definition || node.notes || node.example)) {
         const infoDot = document.createElement('span');
         infoDot.className = 'node-def-dot';
         infoDot.title = 'Has definition / study notes — click Details to view';
         el.appendChild(infoDot);
       }
 
-      // Mastered check badge (clean emerald pill)
+      // Mastered check badge
       if (node.mastery === 'mastered' && !isCloaked) {
         const check = document.createElement('span');
         check.className = 'node-mastered-badge';
@@ -364,7 +459,7 @@ export class MindMapCanvas {
         el.appendChild(collapsePill);
       }
 
-      // Selected node floating "+ Add branch" button & compact quick-action bar
+      // Selected node floating "+ Add branch" button
       if (isSelected && !isEditing) {
         const addWrap = document.createElement('div');
         addWrap.className = 'node-add-anchor';
@@ -422,7 +517,8 @@ export class MindMapCanvas {
     // Reveal cloaked node on click in Blind Recall mode
     const blindRecall = Boolean(this.store.state.settings.blindRecall);
     const layoutItem = this.layout?.nodes?.[nodeId];
-    if (blindRecall && layoutItem && layoutItem.depth >= 2 && !this.revealedIds.has(nodeId)) {
+    const cloakDepth = this.layout?.focusRootId ? 1 : 2;
+    if (blindRecall && layoutItem && layoutItem.depth >= cloakDepth && !this.revealedIds.has(nodeId)) {
       this.revealedIds.add(nodeId);
       this.store.selectNode(nodeId);
       this.render();
@@ -448,6 +544,9 @@ export class MindMapCanvas {
       const deltaY = ev.clientY - this.dragState.startClientY;
       if (!this.dragState.moved && Math.hypot(deltaX, deltaY) < 6) return;
 
+      // Do not drag hoisted root off-center inside focus mode
+      if (this.focusRootId && this.dragState.nodeId === this.focusRootId) return;
+
       if (!this.dragState.moved) {
         this.dragState.moved = true;
         if (!this.dragState.historyPushed) {
@@ -466,7 +565,7 @@ export class MindMapCanvas {
 
       // Detect potential reparent drop target under pointer (non-root only)
       let hoverTargetId = null;
-      if (this.dragState.nodeId !== activeMap.rootId) {
+      if (this.dragState.nodeId !== activeMap.rootId && this.dragState.nodeId !== this.focusRootId) {
         const rect = this.viewportEl.getBoundingClientRect();
         const wx = (ev.clientX - rect.left - this.panX) / this.zoom;
         const wy = (ev.clientY - rect.top - this.panY) / this.zoom;
@@ -523,7 +622,6 @@ export class MindMapCanvas {
     this.viewportEl.addEventListener('pointerdown', (e) => {
       if (e.button === 1 || this.tool === 'pan' || this.spaceHeld || e.target === this.viewportEl || e.target === this.edgesSvg) {
         if (e.button === 0 && this.tool === 'select' && !this.spaceHeld && !e.target.closest('.map-node')) {
-          // Click on canvas background: allow panning by dragging background too!
           this.isPanning = true;
           this.panStart = {
             x: e.clientX,
@@ -570,7 +668,7 @@ export class MindMapCanvas {
       }
     });
 
-    // Smooth wheel zoom (pinch/Ctrl-wheel zooms, regular wheel pans or zooms nicely)
+    // Smooth wheel zoom
     this.viewportEl.addEventListener(
       'wheel',
       (e) => {
@@ -579,13 +677,11 @@ export class MindMapCanvas {
           const factor = e.deltaY < 0 ? 1.07 : 0.93;
           this.setZoom(this.zoom * factor, e.clientX, e.clientY);
         } else if (Math.abs(e.deltaX) > 2) {
-          // Trackpad two-finger pan
           this.panX -= e.deltaX;
           this.panY -= e.deltaY;
           this.applyTransform();
           this.renderMinimap();
         } else {
-          // Vertical mouse wheel zooms comfortably around cursor
           const factor = e.deltaY < 0 ? 1.06 : 0.94;
           this.setZoom(this.zoom * factor, e.clientX, e.clientY);
         }
@@ -620,8 +716,8 @@ export class MindMapCanvas {
 
     for (const item of Object.values(nodes)) {
       const palette = BRANCH_COLORS[item.colorKey] || BRANCH_COLORS.sage;
-      const fill = item.depth === 0 ? '#2D2C2A' : item.depth === 1 ? palette.branchBg : palette.leafBg;
-      const stroke = item.depth === 0 ? '#2D2C2A' : palette.branchBorder;
+      const fill = item.depth === 0 && !item.isFocusedRoot ? '#2D2C2A' : item.depth <= 1 ? palette.branchBg : palette.leafBg;
+      const stroke = item.depth === 0 && !item.isFocusedRoot ? '#2D2C2A' : palette.branchBorder;
       this.minimapSvg.appendChild(
         svgEl('rect', {
           x: (item.x - item.width / 2).toFixed(1),
@@ -636,7 +732,6 @@ export class MindMapCanvas {
       );
     }
 
-    // Current viewport indicator box
     const rect = this.viewportEl.getBoundingClientRect();
     if (rect.width && rect.height) {
       const vx = -this.panX / this.zoom;
@@ -712,10 +807,10 @@ export class MindMapCanvas {
       .map((item) => {
         const palette = BRANCH_COLORS[item.colorKey] || BRANCH_COLORS.sage;
         const fill =
-          item.depth === 0 ? '#2A2927' : item.depth === 1 ? palette.branchBg : palette.leafBg;
+          item.depth === 0 && !item.isFocusedRoot ? '#2A2927' : item.depth <= 1 ? palette.branchBg : palette.leafBg;
         const stroke =
-          item.depth === 0 ? '#2A2927' : item.depth === 1 ? palette.branchBorder : palette.leafBorder;
-        const textFill = item.depth === 0 ? '#FFFFFF' : '#1E1D1A';
+          item.depth === 0 && !item.isFocusedRoot ? '#2A2927' : item.depth <= 1 ? palette.branchBorder : palette.leafBorder;
+        const textFill = item.depth === 0 && !item.isFocusedRoot ? '#FFFFFF' : '#1E1D1A';
         const fontSize = item.depth === 0 ? 18 : 14;
         const x = (item.x - item.width / 2).toFixed(1);
         const y = (item.y - item.height / 2).toFixed(1);

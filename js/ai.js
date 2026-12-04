@@ -1,6 +1,8 @@
 // Official user-supplied API key client (Claude / Anthropic, OpenAI, Google Gemini, Local Ollama)
 // Keys stay in session memory by default; opt-in localStorage persistence only when user explicitly toggles it.
 
+import { getStrictnessPreset, normalizeGradeResult } from './grader.js';
+
 const AI_META_KEY = 'grove_ai_config_meta_v2';
 const AI_KEY_STORAGE = 'grove_ai_saved_keys_v2';
 
@@ -10,8 +12,13 @@ export const AI_PROVIDERS = {
     name: 'Claude (Anthropic)',
     short: 'Claude',
     badge: 'Anthropic Console API',
-    defaultModel: 'claude-3-5-haiku-latest',
-    models: ['claude-3-5-haiku-latest', 'claude-sonnet-4-20250514', 'claude-3-7-sonnet-latest'],
+    defaultModel: 'claude-sonnet-4-20250514',
+    models: [
+      'claude-sonnet-4-20250514',
+      'claude-haiku-4-5-20251001',
+      'claude-3-7-sonnet-latest',
+      'claude-3-5-haiku-latest',
+    ],
     placeholder: 'sk-ant-api03-...',
     consoleUrl: 'https://console.anthropic.com/settings/keys',
     helpText: 'Paste an official API key from console.anthropic.com (pay-as-you-go Console key, not consumer OAuth).',
@@ -22,8 +29,8 @@ export const AI_PROVIDERS = {
     name: 'OpenAI',
     short: 'OpenAI',
     badge: 'OpenAI Platform API',
-    defaultModel: 'gpt-4o-mini',
-    models: ['gpt-4o-mini', 'gpt-4o', 'o4-mini'],
+    defaultModel: 'gpt-4.1-mini',
+    models: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o', 'gpt-4o-mini', 'o4-mini'],
     placeholder: 'sk-proj-...',
     consoleUrl: 'https://platform.openai.com/api-keys',
     helpText: 'Paste an official pay-as-you-go API key from platform.openai.com.',
@@ -55,6 +62,53 @@ export const AI_PROVIDERS = {
   },
 };
 
+function isOpenAiReasoningModel(modelName) {
+  return /^(o[134](-|$)|gpt-5)/i.test(String(modelName || '').trim());
+}
+
+function tryParseJsonRelaxed(slice) {
+  try {
+    return JSON.parse(slice);
+  } catch {
+    // Strip trailing commas before } or ] and retry
+    const cleaned = slice.replace(/,\s*([}\]])/g, '$1');
+    return JSON.parse(cleaned);
+  }
+}
+
+function scanBalancedJson(text, startIdx) {
+  const open = text[startIdx];
+  const close = open === '[' ? ']' : '}';
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = startIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === open) {
+      depth += 1;
+    } else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(startIdx, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
 export class GroveAiClient {
   constructor() {
     this.memoryKeys = {};
@@ -66,7 +120,7 @@ export class GroveAiClient {
   loadConfig() {
     let meta = {
       provider: 'anthropic',
-      model: 'claude-3-5-haiku-latest',
+      model: 'claude-sonnet-4-20250514',
       baseUrl: 'http://localhost:11434/v1',
       rememberKey: false,
     };
@@ -107,6 +161,11 @@ export class GroveAiClient {
 
   getActiveProviderName() {
     return (AI_PROVIDERS[this.config.provider] || AI_PROVIDERS.anthropic).short;
+  }
+
+  getActiveModelName() {
+    const prov = AI_PROVIDERS[this.config.provider] || AI_PROVIDERS.anthropic;
+    return this.config.model || prov.defaultModel;
   }
 
   saveConfig({ provider, model, baseUrl, apiKey, rememberKey }) {
@@ -179,7 +238,7 @@ export class GroveAiClient {
     return `API Error (${status}): ${rawText.slice(0, 180) || 'Request failed'}`;
   }
 
-  async complete({ systemPrompt, userPrompt, temperature = 0.45 }) {
+  async complete({ systemPrompt, userPrompt, temperature = 0.45, maxTokens = 2048, jsonMode = null }) {
     if (!this.isConfigured()) {
       throw new Error('Connect Claude, OpenAI, Gemini, or local Ollama in Settings -> AI API first.');
     }
@@ -201,7 +260,7 @@ export class GroveAiClient {
         headers,
         body: {
           model,
-          max_tokens: 2048,
+          max_tokens: maxTokens,
           temperature,
           system: systemPrompt,
           messages: [{ role: 'user', content: userPrompt }],
@@ -214,6 +273,13 @@ export class GroveAiClient {
 
     if (provider === 'gemini') {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const generationConfig = {
+        temperature,
+        maxOutputTokens: maxTokens,
+      };
+      if (jsonMode === 'object' || jsonMode === 'array') {
+        generationConfig.responseMimeType = 'application/json';
+      }
       const data = await this.dispatchFetch(url, {
         headers: {
           'Content-Type': 'application/json',
@@ -222,7 +288,7 @@ export class GroveAiClient {
         body: {
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature },
+          generationConfig,
         },
       });
       const out = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
@@ -239,32 +305,72 @@ export class GroveAiClient {
     const headers = { 'Content-Type': 'application/json' };
     if (key) headers.Authorization = `Bearer ${key}`;
 
-    const data = await this.dispatchFetch(url, {
-      headers,
-      body: {
-        model,
-        temperature,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      },
-    });
+    const reasoning = provider === 'openai' && isOpenAiReasoningModel(model);
+    const body = {
+      model,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    };
+    if (!reasoning) {
+      body.temperature = temperature;
+      body.max_tokens = maxTokens;
+    } else {
+      body.max_completion_tokens = Math.max(maxTokens, 2048);
+    }
+    if (provider === 'openai' && jsonMode === 'object') {
+      body.response_format = { type: 'json_object' };
+    }
+
+    const data = await this.dispatchFetch(url, { headers, body });
     const out = data?.choices?.[0]?.message?.content || '';
     if (!out) throw new Error('Model returned an empty response.');
     return out.trim();
   }
 
-  extractJson(text) {
-    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    const candidate = (fenced ? fenced[1] : text).trim();
-    const firstBrace = candidate.search(/[\[{]/);
-    if (firstBrace === -1) throw new Error('AI response did not contain JSON.');
-    const openChar = candidate[firstBrace];
-    const closeChar = openChar === '[' ? ']' : '}';
-    const lastBrace = candidate.lastIndexOf(closeChar);
-    const slice = lastBrace > firstBrace ? candidate.slice(firstBrace, lastBrace + 1) : candidate;
-    return JSON.parse(slice);
+  extractJson(text, { expect = 'any' } = {}) {
+    const raw = String(text || '').trim();
+    if (!raw) throw new Error('AI response was empty.');
+
+    const candidates = [];
+    // Prefer fenced ```json ... ``` blocks first
+    const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+    let m;
+    while ((m = fenceRegex.exec(raw)) !== null) {
+      if (m[1]?.trim()) candidates.push(m[1].trim());
+    }
+    candidates.push(raw);
+
+    const openChars = expect === 'object' ? ['{'] : expect === 'array' ? ['['] : ['{', '['];
+
+    for (const cand of candidates) {
+      // Fast path: whole candidate parses cleanly
+      try {
+        const direct = tryParseJsonRelaxed(cand);
+        if (expect === 'object' && direct && !Array.isArray(direct) && typeof direct === 'object') return direct;
+        if (expect === 'array' && Array.isArray(direct)) return direct;
+        if (expect === 'any' && direct && typeof direct === 'object') return direct;
+      } catch {
+        // Fall through to balanced scanner
+      }
+
+      for (let i = 0; i < cand.length; i += 1) {
+        if (!openChars.includes(cand[i])) continue;
+        const slice = scanBalancedJson(cand, i);
+        if (!slice) continue;
+        try {
+          const parsed = tryParseJsonRelaxed(slice);
+          if (expect === 'object' && parsed && !Array.isArray(parsed) && typeof parsed === 'object') return parsed;
+          if (expect === 'array' && Array.isArray(parsed)) return parsed;
+          if (expect === 'any' && parsed && typeof parsed === 'object') return parsed;
+        } catch {
+          // Keep scanning in case earlier bracket was prose like "[Note]"
+        }
+      }
+    }
+
+    throw new Error('AI response did not contain valid structured JSON.');
   }
 
   async testConnection() {
@@ -272,6 +378,7 @@ export class GroveAiClient {
       systemPrompt: 'You are a concise health-check assistant.',
       userPrompt: 'Reply with exactly: Grove connected',
       temperature: 0,
+      maxTokens: 64,
     });
   }
 
@@ -281,8 +388,9 @@ export class GroveAiClient {
         'You are an expert study tutor. Return ONLY valid JSON with keys: "definition", "partOfSpeech", "example", "mnemonic", "notes", "question", "answer".',
       userPrompt: `Subject: ${folderName || 'General'}\nMind map: ${mapTitle}\nParent: ${parentTitle || mapTitle}\nConcept: "${nodeTitle}"`,
       temperature: 0.35,
+      jsonMode: 'object',
     });
-    return this.extractJson(raw);
+    return this.extractJson(raw, { expect: 'object' });
   }
 
   async expandConcept({ mapTitle, folderName, nodeTitle, existingChildren = [] }) {
@@ -291,8 +399,9 @@ export class GroveAiClient {
         'Return ONLY a valid JSON array of 3 to 4 concise child sub-concepts with keys: "title" (2-4 words), "definition", "example", "mnemonic". Do not repeat existing children.',
       userPrompt: `Subject: ${folderName || 'General'}\nMap: ${mapTitle}\nConcept: "${nodeTitle}"\nExisting: ${existingChildren.join(', ') || 'None'}`,
       temperature: 0.45,
+      jsonMode: 'array',
     });
-    const arr = this.extractJson(raw);
+    const arr = this.extractJson(raw, { expect: 'array' });
     if (!Array.isArray(arr)) throw new Error('Expected a list of concepts.');
     return arr.slice(0, 5);
   }
@@ -303,14 +412,18 @@ export class GroveAiClient {
         'Return ONLY valid JSON with schema: {"title":"2-4 words","definition":"1-2 sentences","branches":[{"title":"1-3 words","definition":"short","children":[{"title":"1-4 words","definition":"clear","example":"short","mnemonic":"short"}]}]}. Provide 4 balanced branches with 2-3 sub-concepts each.',
       userPrompt: `Folder: ${folderName || 'General'}\nTopic: ${topic}\n${notes ? `Study notes:\n${notes.slice(0, 6000)}` : ''}`,
       temperature: 0.45,
+      jsonMode: 'object',
     });
-    return this.extractJson(raw);
+    return this.extractJson(raw, { expect: 'object' });
   }
 
   async generateExamQuiz({ title, concepts, mode = 'mixed', count = 6 }) {
     const summary = concepts
       .slice(0, 18)
-      .map((c) => `- ${c.title}: ${c.definition || c.back || c.notes || 'Key concept'}`)
+      .map(
+        (c) =>
+          `- ${c.title}: ${c.definition || c.back || c.notes || 'Key concept'}${c.example ? ` (Example: ${c.example})` : ''}`,
+      )
       .join('\n');
     const modeRule =
       mode === 'mcq'
@@ -321,26 +434,137 @@ export class GroveAiClient {
 
     const raw = await this.complete({
       systemPrompt:
-        `You are an exam writer. Generate ${count} high-quality study questions. ${modeRule} Return ONLY a valid JSON array. ` +
+        `You are an expert exam writer designing conceptual active-recall questions. Generate ${count} high-quality study questions that test understanding (not trivial word matching). ${modeRule} Return ONLY a valid JSON array. ` +
         'For "mcq": {"type":"mcq","conceptTitle":"...","question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}. ' +
-        'For "free": {"type":"free","conceptTitle":"...","question":"...","modelAnswer":"Clear ideal answer","keyPoints":["point 1","point 2","point 3"],"explanation":"..."}.',
+        'For "free": {"type":"free","conceptTitle":"...","question":"Clear conceptual short-answer question","modelAnswer":"Clear 1-3 sentence ideal answer","keyPoints":["Complete conceptual rubric criterion 1 (6-14 words)","Complete conceptual rubric criterion 2","Complete conceptual rubric criterion 3"],"explanation":"Brief takeaway"}.',
       userPrompt: `Topic: ${title}\nStudy material:\n${summary}`,
       temperature: 0.45,
+      jsonMode: 'array',
     });
-    const arr = this.extractJson(raw);
+    const arr = this.extractJson(raw, { expect: 'array' });
     if (!Array.isArray(arr)) throw new Error('Expected quiz array.');
     return arr;
   }
 
-  async gradeFreeResponse({ question, modelAnswer, userAnswer, keyPoints = [] }) {
+  async gradeFreeResponse({
+    subjectTitle = '',
+    conceptTitle = '',
+    parentBranch = '',
+    question = '',
+    modelAnswer = '',
+    example = '',
+    notes = '',
+    userAnswer = '',
+    keyPoints = [],
+    strictness = 'balanced',
+  }) {
+    const preset = getStrictnessPreset(strictness);
+    const rubricCriteriaText = (Array.isArray(keyPoints) ? keyPoints : [])
+      .filter((k) => String(k || '').trim().split(/\s+/).length >= 2)
+      .map((k, idx) => `${idx + 1}. ${k}`)
+      .join('\n');
+
+    const systemPrompt = [
+      'You are an expert, fair, deeply accurate study grader evaluating a student free-response answer.',
+      'CORE GRADING PRINCIPLES:',
+      '1. Grade CONCEPTUAL UNDERSTANDING, never verbatim keyword matching. Award full credit for accurate paraphrases, synonyms, plain-English explanations, or valid real-world examples that show the student genuinely understands the idea.',
+      '2. Detect FACTUAL ERRORS & REVERSALS strictly: if the student reverses cause-and-effect, confuses two concepts (e.g., horizontal vs vertical integration), or states something factually false, identify the exact misconception clearly and do not pass the answer.',
+      '3. Guard against empty, overly vague, or question-parroting responses (merely rephrasing the prompt earns 0–20%).',
+      '4. Score on a calibrated 0–100 scale:',
+      '   - 90–100: Accurate, complete conceptual mastery in the student’s own words; zero factual errors.',
+      '   - 70–89: Solid understanding of the core concept/mechanism; minor nuance or secondary detail omitted.',
+      '   - 45–69: Partial understanding — captures one piece or is overly vague, missing an essential mechanism/link.',
+      '   - 20–44: Major gap, misconception, or confusion with another concept.',
+      '   - 0–19: Blank, off-topic, factually wrong, or pure prompt repetition.',
+      `5. ${preset.aiGuidance}`,
+      '6. Build a transparent 2–4 item conceptual "rubric" array derived from the question & reference material, marking each criterion "met", "partial", or "missed" with a concise note quoting or referencing what the student wrote.',
+      '7. Write "improvedExample" as a crisp 1–2 sentence ideal revision that builds naturally on the student’s own phrasing (empty string if score >= 95).',
+      'Return ONLY a single valid JSON object with exact keys:',
+      '{"verdict":"correct"|"partial"|"incorrect","passed":true|false,"scorePct":0-100,"rubric":[{"criterion":"short conceptual requirement","status":"met"|"partial"|"missed","note":"brief evidence or gap"}],"whatWasRight":"1-2 sentences citing what the student got right","misconception":"specific factual error/reversal or empty string","whatWentWrong":"specific constructive gap to address (or empty string if >=95%)","missingPoints":["concise conceptual gap"],"improvedExample":"1-2 sentence polished version of student answer","drillTip":"1 short concrete active-recall tip"}',
+    ].join('\n');
+
+    const userLines = [
+      subjectTitle ? `Subject / Map: ${subjectTitle}` : '',
+      parentBranch ? `Branch / Category: ${parentBranch}` : '',
+      conceptTitle ? `Target Concept: ${conceptTitle}` : '',
+      `Question: ${question}`,
+      `Reference Model Answer: ${modelAnswer}`,
+      example ? `Reference Example: ${example}` : '',
+      notes ? `Additional Study Context: ${notes}` : '',
+      rubricCriteriaText ? `Conceptual Rubric Hints (treat as ideas, NOT exact required words):\n${rubricCriteriaText}` : '',
+      `Strictness: ${preset.label} (pass threshold: ${preset.passPct}%)`,
+      `Student Answer:\n"""\n${userAnswer}\n"""`,
+    ].filter(Boolean);
+
     const raw = await this.complete({
-      systemPrompt:
-        'You are a strict but encouraging study grader. Grade the student answer against the model answer. Return ONLY valid JSON: ' +
-        '{"passed":true/false,"scorePct":0-100,"whatWasRight":"1 sentence","whatWentWrong":"Specific gap or misconception to drill (or None if perfect)","missingPoints":["missing concept"],"drillTip":"1 short concrete takeaway"}',
-      userPrompt: `Question: ${question}\nModel Answer: ${modelAnswer}\nKey Points: ${keyPoints.join('; ') || 'Derived from model answer'}\nStudent Answer: ${userAnswer}`,
-      temperature: 0.2,
+      systemPrompt,
+      userPrompt: userLines.join('\n\n'),
+      temperature: 0.15,
+      maxTokens: 1400,
+      jsonMode: 'object',
     });
-    return this.extractJson(raw);
+
+    const parsed = this.extractJson(raw, { expect: 'object' });
+    return normalizeGradeResult(parsed, {
+      strictness: preset.id,
+      source: 'ai',
+      providerName: this.getActiveProviderName(),
+      modelName: this.getActiveModelName(),
+    });
+  }
+
+  async clarifyFreeResponseGrade({
+    conceptTitle = '',
+    question = '',
+    modelAnswer = '',
+    userAnswer = '',
+    currentGrade = {},
+    studentFollowUp = '',
+    strictness = 'balanced',
+  }) {
+    const preset = getStrictnessPreset(strictness);
+    const systemPrompt = [
+      'You are a fair, transparent study grader responding to a student who is asking about or clarifying their graded free-response answer.',
+      'If the student’s clarification demonstrates genuine conceptual understanding or points out a valid paraphrase that was judged too harshly, revise the grade fairly (set "shouldRevise": true and include "revisedGrade").',
+      'If the student’s original answer truly had a gap or misconception, explain kindly and specifically why, without giving unearned credit (set "shouldRevise": false, "revisedGrade": null).',
+      'Return ONLY a single valid JSON object:',
+      '{"reply":"Clear, helpful 2-4 sentence explanation directly answering the student","shouldRevise":true|false,"revisedGrade":null|{"verdict":"correct"|"partial"|"incorrect","passed":true|false,"scorePct":0-100,"rubric":[{"criterion":"...","status":"met"|"partial"|"missed","note":"..."}],"whatWasRight":"...","misconception":"","whatWentWrong":"...","missingPoints":[],"improvedExample":"...","drillTip":"..."}}',
+    ].join('\n');
+
+    const userPrompt = [
+      conceptTitle ? `Concept: ${conceptTitle}` : '',
+      `Question: ${question}`,
+      `Model Answer: ${modelAnswer}`,
+      `Original Student Answer: ${userAnswer}`,
+      `Current Grade: ${currentGrade.scorePct}% (${currentGrade.verdict}) — Right: ${currentGrade.whatWasRight || 'N/A'} | Gap: ${currentGrade.whatWentWrong || 'None'}`,
+      `Strictness: ${preset.label} (pass threshold: ${preset.passPct}%)`,
+      `Student Question / Clarification: ${studentFollowUp}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const raw = await this.complete({
+      systemPrompt,
+      userPrompt,
+      temperature: 0.2,
+      maxTokens: 1200,
+      jsonMode: 'object',
+    });
+
+    const parsed = this.extractJson(raw, { expect: 'object' });
+    return {
+      reply: String(parsed.reply || 'Reviewed your clarification.').trim(),
+      shouldRevise: Boolean(parsed.shouldRevise && parsed.revisedGrade),
+      revisedGrade:
+        parsed.shouldRevise && parsed.revisedGrade
+          ? normalizeGradeResult(parsed.revisedGrade, {
+              strictness: preset.id,
+              source: 'ai',
+              providerName: this.getActiveProviderName(),
+              modelName: this.getActiveModelName(),
+            })
+          : null,
+    };
   }
 
   async tutorChat({ mapTitle, selectedNode, mapConcepts, userMessage }) {

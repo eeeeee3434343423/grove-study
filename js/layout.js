@@ -1,6 +1,6 @@
 import { BRANCH_COLORS } from './data.js';
 
-// Radial-horizontal balanced mind-map layout engine
+// Radial-horizontal balanced mind-map layout engine (with branch/sub-branch focus hoisting)
 
 const LEVEL_H_GAP = 64;
 const ROOT_H_GAP = 72;
@@ -30,7 +30,7 @@ export function measureNodeBox(node, depth) {
   if (depth === 0) {
     const lines = wrapLines(title, 15);
     const longest = Math.max(...lines.map((l) => l.length), 8);
-    const width = Math.max(198, Math.min(276, longest * 10.6 + 68));
+    const width = Math.max(198, Math.min(284, longest * 10.6 + 68));
     const height = Math.max(66, lines.length * 24 + 28);
     return { width: Math.round(width), height: Math.round(height), lines };
   }
@@ -50,15 +50,84 @@ export function measureNodeBox(node, depth) {
   return { width: Math.round(width), height: Math.round(height), lines };
 }
 
-export function computeMapLayout(map) {
-  if (!map || !map.nodes || !map.nodes[map.rootId]) {
-    return { nodes: {}, edges: [], bounds: { minX: -200, maxX: 200, minY: -120, maxY: 120 } };
+function resolveInheritedColor(map, nodeId) {
+  let cur = map?.nodes?.[nodeId];
+  while (cur) {
+    if (cur.color) return cur.color;
+    cur = cur.parentId ? map.nodes[cur.parentId] : null;
   }
+  return 'sage';
+}
+
+export function getSubtreeNodeIds(map, rootNodeId) {
+  if (!map || !map.nodes || !map.nodes[rootNodeId]) return [];
+  const ids = [];
+  const stack = [rootNodeId];
+  const seen = new Set();
+  while (stack.length) {
+    const id = stack.pop();
+    if (!id || seen.has(id) || !map.nodes[id]) continue;
+    seen.add(id);
+    ids.push(id);
+    const kids = map.nodes[id].children || [];
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      stack.push(kids[i]);
+    }
+  }
+  return ids;
+}
+
+export function computeSubtreeBounds(layout, map, rootNodeId) {
+  if (!layout || !layout.nodes || !map || !map.nodes?.[rootNodeId]) return null;
+  const subtreeIds = getSubtreeNodeIds(map, rootNodeId);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let count = 0;
+
+  for (const id of subtreeIds) {
+    const item = layout.nodes[id];
+    if (!item) continue;
+    minX = Math.min(minX, item.x - item.width / 2);
+    maxX = Math.max(maxX, item.x + item.width / 2);
+    minY = Math.min(minY, item.y - item.height / 2);
+    maxY = Math.max(maxY, item.y + item.height / 2);
+    count += 1;
+  }
+
+  if (!count || !isFinite(minX)) return null;
+  return {
+    minX: minX - 36,
+    maxX: maxX + 36,
+    minY: minY - 36,
+    maxY: maxY + 36,
+    count,
+    nodeIds: subtreeIds.filter((id) => Boolean(layout.nodes[id])),
+  };
+}
+
+export function computeMapLayout(map, { focusRootId = null } = {}) {
+  if (!map || !map.nodes || !map.nodes[map.rootId]) {
+    return {
+      nodes: {},
+      edges: [],
+      focusRootId: null,
+      bounds: { minX: -200, maxX: 200, minY: -120, maxY: 120 },
+    };
+  }
+
+  const effectiveRootId =
+    focusRootId && map.nodes[focusRootId] ? focusRootId : map.rootId;
+  const isFocusedSubtree = effectiveRootId !== map.rootId;
+  const root = map.nodes[effectiveRootId];
+  const rootBox = measureNodeBox(root, 0);
+  const rootColorKey = isFocusedSubtree
+    ? resolveInheritedColor(map, effectiveRootId)
+    : 'charcoal';
 
   const layoutNodes = {};
   const edges = [];
-  const root = map.nodes[map.rootId];
-  const rootBox = measureNodeBox(root, 0);
 
   // Measure every visible node & compute subtree height
   const subtreeHeight = {};
@@ -92,38 +161,53 @@ export function computeMapLayout(map) {
     return subtreeHeight[nodeId];
   }
 
-  // Partition root's direct children into left and right sides
+  // Partition effective root's direct children into left and right sides
   const directChildren = (root.children || []).filter((cid) => Boolean(map.nodes[cid]));
   const leftIds = [];
   const rightIds = [];
 
-  directChildren.forEach((cid, i) => {
-    const child = map.nodes[cid];
-    if (child.side === 'left') leftIds.push(cid);
-    else if (child.side === 'right') rightIds.push(cid);
-    else if (i % 2 === 0) leftIds.push(cid);
-    else rightIds.push(cid);
-  });
+  if (isFocusedSubtree) {
+    // Clean spatial ergonomics when isolated:
+    // 1-2 children flow neatly left-to-right; 3+ children radiate symmetrically to fill widescreen space!
+    if (directChildren.length <= 2) {
+      rightIds.push(...directChildren);
+    } else {
+      const splitAt = Math.ceil(directChildren.length / 2);
+      rightIds.push(...directChildren.slice(0, splitAt));
+      leftIds.push(...directChildren.slice(splitAt));
+    }
+  } else {
+    directChildren.forEach((cid, i) => {
+      const child = map.nodes[cid];
+      if (child.side === 'left') leftIds.push(cid);
+      else if (child.side === 'right') rightIds.push(cid);
+      else if (i % 2 === 0) leftIds.push(cid);
+      else rightIds.push(cid);
+    });
+  }
 
   boxes[root.id] = rootBox;
   leftIds.forEach((cid) => measureSubtree(cid, 1));
   rightIds.forEach((cid) => measureSubtree(cid, 1));
 
-  // Place root centered at (0, 0) + optional drag offset
-  const rootX = root.dx || 0;
-  const rootY = root.dy || 0;
+  // Place effective root centered at (0, 0) (in focus mode always center cleanly without map-level drag drift)
+  const rootX = isFocusedSubtree ? 0 : root.dx || 0;
+  const rootY = isFocusedSubtree ? 0 : root.dy || 0;
+  const rootCollapsed = !isFocusedSubtree && Boolean(root.collapsed);
+
   layoutNodes[root.id] = {
     id: root.id,
     node: root,
     depth: 0,
     side: 'center',
-    colorKey: 'charcoal',
+    colorKey: rootColorKey,
+    isFocusedRoot: isFocusedSubtree,
     x: rootX,
     y: rootY,
     width: rootBox.width,
     height: rootBox.height,
     lines: rootBox.lines,
-    hiddenCount: root.collapsed ? countDescendants(map, root.id) : 0,
+    hiddenCount: rootCollapsed ? countDescendants(map, root.id) : 0,
   };
 
   function placeSubtree(nodeId, depth, side, colorKey, anchorEdgeX, centerY) {
@@ -146,6 +230,7 @@ export function computeMapLayout(map) {
       depth,
       side,
       colorKey: resolvedColor,
+      isFocusedRoot: false,
       x,
       y,
       width: box.width,
@@ -180,11 +265,12 @@ export function computeMapLayout(map) {
   }
 
   function layoutSide(ids, side) {
-    if (!ids.length || root.collapsed) return;
+    if (!ids.length || rootCollapsed) return;
+    const gap = isFocusedSubtree ? Math.max(LEAF_V_GAP + 6, 28) : BRANCH_V_GAP;
     let totalH = 0;
     ids.forEach((cid, i) => {
       totalH += subtreeHeight[cid];
-      if (i > 0) totalH += BRANCH_V_GAP;
+      if (i > 0) totalH += gap;
     });
 
     let cursorY = rootY - totalH / 2;
@@ -196,9 +282,9 @@ export function computeMapLayout(map) {
     for (const cid of ids) {
       const h = subtreeHeight[cid];
       const childCenterY = cursorY + h / 2;
-      const colorKey = map.nodes[cid]?.color || 'sage';
+      const colorKey = map.nodes[cid]?.color || (isFocusedSubtree ? rootColorKey : 'sage');
       placeSubtree(cid, 1, side, colorKey, startAnchorX, childCenterY);
-      cursorY += h + BRANCH_V_GAP;
+      cursorY += h + gap;
     }
   }
 
@@ -225,7 +311,6 @@ export function computeMapLayout(map) {
       y2 = item.y;
     }
 
-    // Slight vertical offset from root node edge so upper/lower curves branch gracefully
     if (parent.depth === 0) {
       const offsetY = Math.max(-14, Math.min(14, (y2 - y1) * 0.12));
       y1 += offsetY;
@@ -267,6 +352,7 @@ export function computeMapLayout(map) {
   return {
     nodes: layoutNodes,
     edges,
+    focusRootId: isFocusedSubtree ? effectiveRootId : null,
     bounds: {
       minX: minX - 60,
       maxX: maxX + 60,

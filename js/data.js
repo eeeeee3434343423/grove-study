@@ -736,6 +736,7 @@ export function createInitialData() {
       pomodoroMinutes: 25,
       defaultQuizTimerMin: 0,
       defaultAnkiTimerMin: 0,
+      gradingStrictness: 'balanced',
     },
   };
 }

@@ -13,6 +13,7 @@ import {
   isEligibleForTrueMastery,
 } from './srs.js';
 import { MindMapCanvas, getGroveMarkSvg } from './canvas.js';
+import { getSubtreeNodeIds } from './layout.js';
 import { ConceptInspector } from './inspector.js';
 import { GroveAiClient } from './ai.js';
 import { GroveSyncManager } from './sync.js';
@@ -51,6 +52,8 @@ class GroveApp {
     this.modalOpen = false;
     this.remindersOpen = false;
     this.notifiedDueIds = new Set();
+    this.focusedBranchId = null;
+    this.isFullscreenFocus = false;
 
     this.el = {
       appShell: document.getElementById('appShell'),
@@ -95,6 +98,7 @@ class GroveApp {
       edgesSvg: document.getElementById('edgesSvg'),
       nodesLayer: document.getElementById('nodesLayer'),
       minimapSvg: document.getElementById('minimapSvg'),
+      branchFocusBar: document.getElementById('branchFocusBar'),
       blindRecallBanner: document.getElementById('blindRecallBanner'),
       revealAllBtn: document.getElementById('revealAllBtn'),
       exitBlindBtn: document.getElementById('exitBlindBtn'),
@@ -109,6 +113,8 @@ class GroveApp {
       zoomOutBtn: document.getElementById('zoomOutBtn'),
       zoomResetBtn: document.getElementById('zoomResetBtn'),
       zoomInBtn: document.getElementById('zoomInBtn'),
+      zoomBranchBtn: document.getElementById('zoomBranchBtn'),
+      focusBranchBtn: document.getElementById('focusBranchBtn'),
       tidyLayoutBtn: document.getElementById('tidyLayoutBtn'),
       blindRecallBtn: document.getElementById('blindRecallBtn'),
       undoBtn: document.getElementById('undoBtn'),
@@ -152,6 +158,7 @@ class GroveApp {
         this.inspector.runAiExpand(nodeId);
       },
       onDeleteNode: (nodeId) => this.handleDeleteNode(nodeId),
+      onFocusInvalidated: () => this.exitBranchFocus({ silent: true }),
       onToast: (msg, opts) => this.showToast(msg, opts),
     });
 
@@ -170,6 +177,8 @@ class GroveApp {
         const created = this.store.addChildNode(nodeId, 'New concept');
         if (created) this.canvas.startInlineEdit(created.id);
       },
+      onFocusBranch: (nodeId) => this.toggleBranchFocus(nodeId),
+      onZoomBranch: (nodeId) => this.zoomToBranch(nodeId),
     });
 
     this.ankiPage = new AnkiPageView({
@@ -229,6 +238,11 @@ class GroveApp {
 
     this.syncManager.init();
     this.startReminderHeartbeat();
+
+    // Auto-collapse sidebar drawer on compact mobile screens so the workspace gets 100% width
+    if (window.innerWidth <= 900 && !this.store.state.settings.sidebarCollapsed) {
+      this.store.state.settings.sidebarCollapsed = true;
+    }
 
     this.renderAll('init');
     requestAnimationFrame(() => this.canvas.fitToView(false));
@@ -293,6 +307,9 @@ class GroveApp {
   setViewMode(mode, opts = {}) {
     if (this.viewMode === 'flashcards' && mode !== 'flashcards') this.ankiPage.stopTimer();
     if (this.viewMode === 'quiz' && mode !== 'quiz') this.quizPage.stopTimer();
+    if (mode !== 'map' && this.isFullscreenFocus) {
+      this.exitBranchFocus({ silent: true, skipFit: true });
+    }
 
     this.viewMode = mode;
     document.querySelectorAll('[data-view-mode]').forEach((btn) => {
@@ -315,13 +332,120 @@ class GroveApp {
       else if (opts.mapId) this.ankiPage.selectMapSource(opts.mapId);
       else this.ankiPage.render();
     } else if (mode === 'quiz') {
-      if (opts.mapId) {
-        this.quizPage.configureAndLaunch({ sourceType: 'map', sourceId: opts.mapId, autoStart: false });
+      if (opts.mapId || opts.subtreeNodeIds) {
+        this.quizPage.configureAndLaunch({
+          sourceType: 'map',
+          sourceId: opts.mapId || this.store.state.activeMapId,
+          subtreeNodeIds: opts.subtreeNodeIds || null,
+          branchTitle: opts.branchTitle || '',
+          autoStart: false,
+        });
       } else {
         this.quizPage.render();
       }
     } else if (mode === 'settings') {
       this.settingsPage.openSection(opts.settingsSection || this.settingsPage.activeSection || 'themes');
+    }
+  }
+
+  // ---------- Branch / Sub-Branch Zoom & Full-Screen Focus Mode ----------
+  zoomToBranch(nodeId = null) {
+    const map = this.store.getActiveMap();
+    if (!map || this.viewMode !== 'map') return;
+    const targetId = nodeId || map.selectedNodeId || map.rootId;
+    if (!targetId || !map.nodes[targetId]) return;
+    if (map.nodes[targetId].collapsed && (map.nodes[targetId].children || []).length) {
+      map.nodes[targetId].collapsed = false;
+      this.canvas.render();
+    }
+    this.store.selectNode(targetId);
+    this.canvas.zoomToBranch(targetId, { animate: true });
+    const count = getSubtreeNodeIds(map, targetId).length;
+    this.showToast(
+      `Zoomed to "${map.nodes[targetId].title}"${count > 1 ? ` (${count} concepts)` : ''}`,
+      { duration: 2200 },
+    );
+  }
+
+  enterBranchFocus(nodeId = null, { fullscreen = true } = {}) {
+    const map = this.store.getActiveMap();
+    if (!map) return;
+    if (this.viewMode !== 'map') this.setViewMode('map');
+
+    const targetId = nodeId || map.selectedNodeId || map.rootId;
+    if (!targetId || !map.nodes[targetId]) return;
+
+    // Auto-expand collapsed branch so sub-branches are immediately visible in focus view
+    if (map.nodes[targetId].collapsed && (map.nodes[targetId].children || []).length) {
+      map.nodes[targetId].collapsed = false;
+    }
+
+    this.focusedBranchId = targetId;
+    this.isFullscreenFocus = Boolean(fullscreen);
+    this.store.selectNode(targetId);
+    this.canvas.setFocusRoot(targetId === map.rootId ? null : targetId);
+    this.el.appShell.classList.toggle('is-branch-fullscreen', this.isFullscreenFocus);
+
+    this.renderCanvasControls();
+    this.canvas.render({ fit: false });
+    // Fit after sidebar/header collapse reflows viewport dimensions
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => this.canvas.fitToView(true));
+    });
+
+    const title = map.nodes[targetId].title;
+    const isSub = targetId !== map.rootId;
+    this.showToast(
+      isSub
+        ? `Full-screen focus: "${title}" (press Esc to exit)`
+        : `Full-screen map view (press Esc to exit)`,
+      { duration: 2400 },
+    );
+  }
+
+  toggleBranchFocus(nodeId = null) {
+    const map = this.store.getActiveMap();
+    if (!map) return;
+    const targetId = nodeId || map.selectedNodeId || map.rootId;
+    if (this.isFullscreenFocus && this.focusedBranchId === targetId) {
+      this.exitBranchFocus();
+    } else {
+      this.enterBranchFocus(targetId, { fullscreen: true });
+    }
+  }
+
+  exitBranchFocus({ silent = false, skipFit = false } = {}) {
+    if (!this.focusedBranchId && !this.isFullscreenFocus) return;
+    this.focusedBranchId = null;
+    this.isFullscreenFocus = false;
+    this.el.appShell.classList.remove('is-branch-fullscreen');
+    this.canvas.setFocusRoot(null);
+
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+
+    this.renderCanvasControls();
+    if (!skipFit && this.viewMode === 'map') {
+      this.canvas.render({ fit: false });
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => this.canvas.fitToView(true));
+      });
+    }
+    if (!silent) {
+      this.showToast('Returned to full mind map', { duration: 1800 });
+    }
+  }
+
+  async toggleNativeFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      this.showToast('Browser monitor fullscreen is unavailable here — viewport full-screen is already active.', { type: 'warn' });
     }
   }
 
@@ -532,8 +656,56 @@ class GroveApp {
     this.el.blindRecallBtn.classList.toggle('is-active', Boolean(settings.blindRecall));
     this.el.blindRecallBanner.classList.toggle('hidden', !settings.blindRecall);
     this.el.toggleInspectorBtn.classList.toggle('is-active', Boolean(settings.inspectorOpen));
+    this.el.focusBranchBtn?.classList.toggle('is-active', Boolean(this.isFullscreenFocus));
     this.el.undoBtn.disabled = !this.store.canUndo();
+    this.renderBranchFocusBar();
     this.renderSelectedNodeDock();
+  }
+
+  renderBranchFocusBar() {
+    const bar = this.el.branchFocusBar;
+    if (!bar) return;
+    const map = this.store.getActiveMap();
+    if (
+      !map ||
+      this.viewMode !== 'map' ||
+      (!this.focusedBranchId && !this.isFullscreenFocus) ||
+      (this.focusedBranchId && !map.nodes[this.focusedBranchId])
+    ) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+
+    const focusId = this.focusedBranchId || map.rootId;
+    const trail = this.store.getNodePath(map, focusId);
+    const subtreeIds = getSubtreeNodeIds(map, focusId);
+    const isNativeFs = Boolean(document.fullscreenElement);
+
+    const crumbsHtml = trail
+      .map((n, idx) => {
+        const isLast = idx === trail.length - 1;
+        if (isLast) {
+          return `<span class="focus-crumb-current">${escHtml(n.title)}</span>`;
+        }
+        return `<button type="button" class="focus-crumb-btn" data-focus-jump="${n.id}" title="Jump up to ${escHtml(n.title)}">${escHtml(n.title)}</button><span class="focus-crumb-sep">›</span>`;
+      })
+      .join('');
+
+    bar.classList.remove('hidden');
+    bar.innerHTML = `
+      <button type="button" class="focus-bar-btn is-back" data-focus-act="exit" title="Return to full mind map (Esc)">
+        ← Full Map
+      </button>
+      <div class="focus-crumbs" aria-label="Branch path">${crumbsHtml}</div>
+      <span class="focus-count-pill">${subtreeIds.length} concept${subtreeIds.length === 1 ? '' : 's'}</span>
+      <div class="focus-bar-actions">
+        <button type="button" class="focus-bar-btn" data-focus-act="quiz-branch" title="Quiz only this focused branch">⚡ Quiz Branch</button>
+        <button type="button" class="focus-bar-btn ${isNativeFs ? 'is-active' : ''}" data-focus-act="native-fs" title="${isNativeFs ? 'Exit monitor fullscreen' : 'Expand to monitor fullscreen'}">
+          ${isNativeFs ? '↙ Windowed' : '⛶ Monitor FS'}
+        </button>
+      </div>
+    `;
   }
 
   renderSelectedNodeDock() {
@@ -548,30 +720,45 @@ class GroveApp {
 
     const isRoot = node.id === map.rootId;
     const masteredActive = node.mastery === 'mastered';
+    const isCurrentlyFocused = this.isFullscreenFocus && this.focusedBranchId === node.id;
+    const focusLabel = isCurrentlyFocused
+      ? 'Exit Focus'
+      : this.isFullscreenFocus
+        ? 'Focus Sub'
+        : 'Full Screen';
+
     dock.classList.remove('hidden');
     dock.innerHTML = `
       <span class="dock-node-name" title="${escHtml(node.title)}">${escHtml(node.title)}</span>
       <span class="ct-divider"></span>
+      <button type="button" class="nq-btn" data-dock="zoom-branch" title="Zoom camera to this branch & sub-branches (Z)">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7.2" cy="7.2" r="4.4" stroke="currentColor" stroke-width="1.55"/><path d="M10.7 10.7L13.7 13.7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/><path d="M7.2 5.3V9.1M5.3 7.2H9.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <span class="dock-btn-label">Zoom</span>
+      </button>
+      <button type="button" class="nq-btn ${isCurrentlyFocused ? 'is-focus-active' : 'is-focus'}" data-dock="focus-branch" title="${isCurrentlyFocused ? 'Exit full-screen branch focus (Esc)' : 'Isolate & full-screen this branch or sub-branch (F)'}">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M2.5 6V2.5H6M10 2.5H13.5V6M13.5 10V13.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="dock-btn-label">${focusLabel}</span>
+      </button>
+      <span class="ct-divider"></span>
       <button type="button" class="nq-btn" data-dock="details" title="Definition & Notes (Space)">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M3 3.5h10M3 8h10M3 12.5h6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-        <span>Details</span>
+        <span class="dock-btn-label">Details</span>
       </button>
       <button type="button" class="nq-btn ${masteredActive ? 'is-done' : ''}" data-dock="mastery" title="Toggle Mastered (C)">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M3.2 8.4L6.4 11.6L12.8 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span>${masteredActive ? 'Mastered' : 'Got it'}</span>
+        <span class="dock-btn-label">${masteredActive ? 'Mastered' : 'Got it'}</span>
       </button>
       <button type="button" class="nq-btn is-ai" data-dock="ai-expand" title="Expand sub-branches with AI">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
-        <span>AI Expand</span>
+        <span class="dock-btn-label">AI Expand</span>
       </button>
-      <button type="button" class="nq-btn" data-dock="rename" title="Rename concept (F2)">
+      <button type="button" class="nq-btn" data-dock="rename" title="Rename concept (F2)" aria-label="Rename concept">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M3 11.2V13H4.8L11.8 6L10 4.2L3 11.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
       </button>
       ${
         !isRoot
-          ? `<button type="button" class="nq-btn is-danger" data-dock="delete" title="Delete branch (Del)">
+          ? `<button type="button" class="nq-btn is-danger" data-dock="delete" title="Delete branch (Del)" aria-label="Delete branch">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M3.5 4.5h9M6 4.5V3.2h4v1.3M5 4.5l.6 8.3h4.8l.6-8.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span>Delete</span>
              </button>`
           : ''
       }
@@ -738,6 +925,9 @@ class GroveApp {
       const mapRow = e.target.closest('.map-row[data-map-id]');
       if (mapRow) {
         this.store.selectMap(mapRow.dataset.mapId);
+        if (window.innerWidth <= 900) {
+          this.store.updateSettings({ sidebarCollapsed: true });
+        }
         if (this.viewMode === 'settings') this.setViewMode('map');
         return;
       }
@@ -908,6 +1098,8 @@ class GroveApp {
     this.el.zoomOutBtn.addEventListener('click', () => this.canvas.zoomOut());
     this.el.zoomInBtn.addEventListener('click', () => this.canvas.zoomIn());
     this.el.zoomResetBtn.addEventListener('click', () => this.canvas.fitToView(true));
+    this.el.zoomBranchBtn?.addEventListener('click', () => this.zoomToBranch());
+    this.el.focusBranchBtn?.addEventListener('click', () => this.toggleBranchFocus());
     this.el.tidyLayoutBtn.addEventListener('click', () => {
       this.store.resetNodeOffsets();
       this.canvas.fitToView(true);
@@ -940,6 +1132,41 @@ class GroveApp {
       }
     });
 
+    // Branch focus bar actions
+    this.el.branchFocusBar?.addEventListener('click', (e) => {
+      const jumpBtn = e.target.closest('[data-focus-jump]');
+      if (jumpBtn) {
+        const map = this.store.getActiveMap();
+        const targetId = jumpBtn.dataset.focusJump;
+        if (map && targetId === map.rootId) {
+          this.exitBranchFocus();
+        } else if (targetId) {
+          this.enterBranchFocus(targetId, { fullscreen: true });
+        }
+        return;
+      }
+
+      const actBtn = e.target.closest('[data-focus-act]');
+      if (!actBtn) return;
+      const act = actBtn.dataset.focusAct;
+      if (act === 'exit') {
+        this.exitBranchFocus();
+      } else if (act === 'native-fs') {
+        this.toggleNativeFullscreen();
+      } else if (act === 'quiz-branch') {
+        const map = this.store.getActiveMap();
+        const focusId = this.focusedBranchId || map?.rootId;
+        if (!map || !focusId) return;
+        const subtreeNodeIds = getSubtreeNodeIds(map, focusId);
+        const branchTitle = map.nodes[focusId]?.title || '';
+        this.setViewMode('quiz', {
+          mapId: map.id,
+          subtreeNodeIds: focusId === map.rootId ? null : subtreeNodeIds,
+          branchTitle: focusId === map.rootId ? '' : branchTitle,
+        });
+      }
+    });
+
     // Selected-node dock actions
     this.el.selectedNodeDock.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-dock]');
@@ -948,7 +1175,9 @@ class GroveApp {
       const selId = map?.selectedNodeId;
       if (!selId) return;
       const act = btn.dataset.dock;
-      if (act === 'details') this.openInspector(selId);
+      if (act === 'zoom-branch') this.zoomToBranch(selId);
+      else if (act === 'focus-branch') this.toggleBranchFocus(selId);
+      else if (act === 'details') this.openInspector(selId);
       else if (act === 'mastery') this.store.toggleNodeMastery(selId);
       else if (act === 'ai-expand') {
         this.openInspector(selId);
@@ -961,7 +1190,19 @@ class GroveApp {
       if (e.target === this.el.modalBackdrop) this.closeModal();
     });
 
+    document.addEventListener('fullscreenchange', () => {
+      this.renderBranchFocusBar();
+      if (this.viewMode === 'map') {
+        requestAnimationFrame(() => this.canvas.fitToView(true));
+      }
+    });
+
     window.addEventListener('resize', () => {
+      if (window.innerWidth <= 900 && !this.store.state.settings.sidebarCollapsed) {
+        this.store.state.settings.sidebarCollapsed = true;
+        this.el.appShell.classList.add('is-sidebar-collapsed');
+        this.el.expandSidebarBtn.classList.remove('hidden');
+      }
       if (this.viewMode === 'map') this.canvas.renderMinimap();
     });
   }
@@ -977,6 +1218,10 @@ class GroveApp {
         if (this.remindersOpen) { this.remindersOpen = false; this.renderRemindersBell(); return; }
         if (this.store.state.settings.inspectorOpen && !inInput) {
           this.store.updateSettings({ inspectorOpen: false });
+          return;
+        }
+        if ((this.focusedBranchId || this.isFullscreenFocus) && !inInput) {
+          this.exitBranchFocus();
         }
         return;
       }
@@ -1025,6 +1270,12 @@ class GroveApp {
         this.handleDeleteNode(selId);
       } else if (e.key.toLowerCase() === 'c' && selId) {
         this.store.toggleNodeMastery(selId);
+      } else if (e.key.toLowerCase() === 'z' && !e.metaKey && !e.ctrlKey && selId) {
+        e.preventDefault();
+        this.zoomToBranch(selId);
+      } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && selId) {
+        e.preventDefault();
+        this.toggleBranchFocus(selId);
       } else if (e.key.toLowerCase() === 'v') {
         this.el.toolSelectBtn.click();
       } else if (e.key.toLowerCase() === 'h') {

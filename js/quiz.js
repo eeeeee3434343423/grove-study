@@ -1,5 +1,11 @@
 import { getIntervalMeta } from './srs.js';
 import { playSoftChime } from './study.js';
+import {
+  GRADING_STRICTNESS,
+  extractConceptClauses,
+  getStrictnessPreset,
+  gradeFreeResponseLocally,
+} from './grader.js';
 
 function escHtml(str) {
   return String(str || '')
@@ -16,74 +22,6 @@ function shuffle(arr) {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
-}
-
-const STOP_WORDS = new Set([
-  'the', 'and', 'for', 'that', 'with', 'this', 'from', 'into', 'over', 'such', 'have', 'been',
-  'were', 'when', 'what', 'which', 'where', 'while', 'about', 'their', 'there', 'they', 'them',
-  'than', 'then', 'only', 'also', 'more', 'most', 'some', 'many', 'much', 'each', 'both', 'make',
-  'made', 'used', 'using', 'through', 'between', 'under', 'after', 'before', 'during', 'because',
-  'other', 'often', 'being', 'does', 'very', 'just', 'like', 'well', 'within', 'without', 'term',
-]);
-
-function extractKeyTerms(text) {
-  const words = String(text || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 4 && !STOP_WORDS.has(w));
-  return [...new Set(words)].slice(0, 10);
-}
-
-function gradeFreeResponseLocally(userAnswer, modelAnswer, keyPoints = []) {
-  const cleanUser = String(userAnswer || '').trim().toLowerCase();
-  if (cleanUser.length < 3) {
-    return {
-      passed: false,
-      scorePct: 0,
-      whatWasRight: 'No substantive answer entered.',
-      whatWentWrong: 'Your answer was empty or too brief to demonstrate recall.',
-      missingPoints: keyPoints.length ? keyPoints : extractKeyTerms(modelAnswer).slice(0, 5),
-      drillTip: 'Try writing at least 1–2 clear sentences covering the core mechanism and why it matters.',
-    };
-  }
-
-  const targetTerms = keyPoints.length
-    ? keyPoints.flatMap((kp) => extractKeyTerms(kp))
-    : extractKeyTerms(modelAnswer);
-  const uniqueTargets = [...new Set(targetTerms)].slice(0, 8);
-
-  const matched = [];
-  const missing = [];
-  for (const term of uniqueTargets) {
-    const stem = term.length > 5 ? term.slice(0, -1) : term;
-    if (cleanUser.includes(term) || cleanUser.includes(stem)) {
-      matched.push(term);
-    } else {
-      missing.push(term);
-    }
-  }
-
-  const ratio = uniqueTargets.length ? matched.length / uniqueTargets.length : 0.6;
-  const scorePct = Math.min(100, Math.round(ratio * 100));
-  const passed = scorePct >= 55;
-
-  return {
-    passed,
-    scorePct,
-    whatWasRight: matched.length
-      ? `You captured key concepts: ${matched.slice(0, 5).join(', ')}.`
-      : 'Your answer did not match the core vocabulary in the model definition.',
-    whatWentWrong: passed
-      ? missing.length
-        ? `Strong answer! To make it 100% exam-ready, also mention: ${missing.slice(0, 3).join(', ')}.`
-        : 'Spot-on recall covering all essential points.'
-      : `You missed key concepts required for a complete definition: ${missing.slice(0, 5).join(', ') || 'core mechanism & definition'}.`,
-    missingPoints: missing.slice(0, 5),
-    drillTip: passed
-      ? 'Great job — compare with the model answer to lock in phrasing.'
-      : 'Re-read the highlighted missing keywords, say the definition aloud, then drill this question again.',
-  };
 }
 
 function playTimeoutTone() {
@@ -129,6 +67,8 @@ export class QuizPageView {
     this.sourceType = 'map'; // 'map' | 'custom' | 'missed'
     this.sourceId = null;
     this.labelFilter = 'all';
+    this.subtreeNodeIds = null; // Optional branch/sub-branch scope from Mind Map focus mode
+    this.branchTitle = '';
     this.format = 'mixed'; // 'mixed' | 'mcq' | 'free'
     this.questionCount = 6;
     this.timerMinutes = 0; // 0 = off
@@ -137,10 +77,17 @@ export class QuizPageView {
     this.stage = 'setup'; // 'setup' | 'running' | 'results'
     this.questions = [];
     this.currentIdx = 0;
-    this.results = []; // [{ questionObj, userAnswer, passed, feedback, timedOut }]
+    this.results = []; // [{ questionObj, userAnswer, passed, scorePct, verdict, feedback, timedOut }]
     this.currentFeedback = null;
+    this.isRevising = false;
+    this.draftText = '';
+    this.clarifyOpen = false;
+    this.clarifyBusy = false;
+    this.clarifyReply = '';
+    this.clarifyRevised = false;
     this.aiGenerated = false;
     this.busy = false;
+    this.busyText = '';
     this.lockedOut = false;
     this.srsUpdateSummary = null;
 
@@ -151,11 +98,29 @@ export class QuizPageView {
     this.startedAt = 0;
   }
 
-  configureAndLaunch({ sourceType = 'map', sourceId = null, labelFilter = 'all', autoStart = false } = {}) {
+  getStrictness() {
+    return this.store.state.settings.gradingStrictness || 'balanced';
+  }
+
+  setStrictness(level) {
+    if (!GRADING_STRICTNESS[level]) return;
+    this.store.updateSettings({ gradingStrictness: level });
+  }
+
+  configureAndLaunch({
+    sourceType = 'map',
+    sourceId = null,
+    labelFilter = 'all',
+    subtreeNodeIds = null,
+    branchTitle = '',
+    autoStart = false,
+  } = {}) {
     this.stopTimer();
     this.sourceType = sourceType;
     this.sourceId = sourceId || this.store.state.activeMapId;
     this.labelFilter = labelFilter;
+    this.subtreeNodeIds = Array.isArray(subtreeNodeIds) && subtreeNodeIds.length ? [...subtreeNodeIds] : null;
+    this.branchTitle = branchTitle || '';
     this.stage = 'setup';
     if (autoStart) {
       this.startLocalQuiz();
@@ -170,6 +135,8 @@ export class QuizPageView {
     if (this.sourceType === 'map' && this.sourceId && this.store.state.maps[this.sourceId]) return;
     this.sourceType = 'map';
     this.sourceId = this.store.state.activeMapId || Object.keys(this.store.state.maps)[0] || null;
+    this.subtreeNodeIds = null;
+    this.branchTitle = '';
   }
 
   getSourcePool() {
@@ -186,7 +153,9 @@ export class QuizPageView {
           title: m.conceptTitle || 'Missed Concept',
           definition: m.modelAnswer || m.correctAnswerText || '',
           question: m.question,
-          example: m.explanation || '',
+          example: m.example || m.explanation || '',
+          notes: m.notes || '',
+          keyPoints: Array.isArray(m.keyPoints) ? m.keyPoints : [],
           label: 'Missed Drill',
           savedMcq: m.type === 'mcq' ? m : null,
         })),
@@ -202,6 +171,7 @@ export class QuizPageView {
         definition: c.back,
         question: '',
         example: c.example || '',
+        notes: '',
         label: c.label || 'General',
       }));
       const filtered = this.labelFilter === 'all' ? all : all.filter((x) => x.label === this.labelFilter);
@@ -223,15 +193,24 @@ export class QuizPageView {
       definition: n.answer || n.definition || n.notes || '',
       question: n.question || '',
       example: n.example || '',
+      notes: n.notes || '',
       mnemonic: n.mnemonic || '',
       label: n.parentId && map.nodes[n.parentId] ? map.nodes[n.parentId].title : 'Core',
     }));
-    const filtered = this.labelFilter === 'all' ? all : all.filter((x) => x.label === this.labelFilter);
+
+    let scoped = all;
+    if (this.subtreeNodeIds?.length) {
+      const allowed = new Set(this.subtreeNodeIds);
+      const branchItems = all.filter((x) => allowed.has(x.id));
+      if (branchItems.length) scoped = branchItems;
+    }
+
+    const filtered = this.labelFilter === 'all' ? scoped : scoped.filter((x) => x.label === this.labelFilter);
     return {
-      title: map.title,
+      title: this.branchTitle ? `${map.title} › ${this.branchTitle}` : map.title,
       key: `map:${map.id}`,
       map,
-      labels: [...new Set(all.map((x) => x.label))],
+      labels: [...new Set(scoped.map((x) => x.label))],
       items: filtered,
     };
   }
@@ -267,23 +246,44 @@ export class QuizPageView {
                 : 'free';
 
         if (qType === 'free') {
+          const modelAnswer = item.definition || `${item.title} (${item.label})`;
+          const keyPoints = extractConceptClauses(modelAnswer, {
+            example: item.example,
+            notes: item.notes,
+            keyPoints: item.keyPoints,
+          });
           return {
             type: 'free',
             nodeId: item.nodeId || null,
             mapId: item.mapId || null,
             sourceKey: pool.key,
+            subjectTitle: pool.title,
+            parentLabel: item.label || '',
             conceptTitle: item.title,
-            question: item.question || `Explain "${item.title}" in your own words (include its definition & significance).`,
-            modelAnswer: item.definition || `${item.title} (${item.label})`,
-            keyPoints: extractKeyTerms(item.definition),
-            explanation: item.example
-              ? `${item.definition} Example: ${item.example}`
-              : item.definition,
+            question:
+              item.question ||
+              `Explain "${item.title}" in your own words (what it is, how it works, or why it matters).`,
+            modelAnswer,
+            example: item.example || '',
+            notes: item.notes || '',
+            keyPoints,
+            explanation: item.example ? `${modelAnswer} Example: ${item.example}` : modelAnswer,
           };
         }
 
-        // Build MCQ with distractors
-        const distractors = shuffle(sourceItems.filter((o) => o.id !== item.id)).slice(0, 3);
+        // Build MCQ with distractors (pull from full map if branch has < 4 items)
+        let distractorPool = sourceItems.filter((o) => o.id !== item.id);
+        if (distractorPool.length < 3 && pool.map) {
+          const mapExtras = Object.values(pool.map.nodes || {})
+            .filter((n) => n.id !== item.id && !distractorPool.some((d) => d.id === n.id))
+            .map((n) => ({
+              id: n.id,
+              title: n.title,
+              definition: n.answer || n.definition || n.notes || '',
+            }));
+          distractorPool = [...distractorPool, ...mapExtras];
+        }
+        const distractors = shuffle(distractorPool).slice(0, 3);
         while (distractors.length < 3) {
           distractors.push({
             id: `fill-${distractors.length}`,
@@ -299,6 +299,7 @@ export class QuizPageView {
           nodeId: item.nodeId || null,
           mapId: item.mapId || null,
           sourceKey: pool.key,
+          subjectTitle: pool.title,
           conceptTitle: item.title,
           question: item.question
             ? item.question
@@ -328,6 +329,7 @@ export class QuizPageView {
     if (!pool.items.length) return;
 
     this.busy = true;
+    this.busyText = 'Building AI Exam Quiz…';
     this.render();
     try {
       const count = this.questionCount === 999 ? Math.min(10, pool.items.length) : this.questionCount;
@@ -337,13 +339,30 @@ export class QuizPageView {
         mode: this.format,
         count,
       });
-      this.questions = aiQs.map((q) => ({
-        ...q,
-        type: q.type === 'free' ? 'free' : 'mcq',
-        sourceKey: pool.key,
-        mapId: this.sourceType === 'map' ? this.sourceId : null,
-        correctAnswerText: q.type === 'free' ? q.modelAnswer : q.options?.[q.correctIndex] || '',
-      }));
+      const byTitle = new Map(pool.items.map((it) => [String(it.title || '').toLowerCase(), it]));
+      this.questions = aiQs.map((q) => {
+        const matched = byTitle.get(String(q.conceptTitle || '').toLowerCase());
+        const isFree = q.type === 'free';
+        return {
+          ...q,
+          type: isFree ? 'free' : 'mcq',
+          sourceKey: pool.key,
+          subjectTitle: pool.title,
+          parentLabel: matched?.label || '',
+          nodeId: matched?.nodeId || null,
+          mapId: this.sourceType === 'map' ? this.sourceId : null,
+          example: matched?.example || '',
+          notes: matched?.notes || '',
+          keyPoints: isFree
+            ? extractConceptClauses(q.modelAnswer || '', {
+                example: matched?.example || '',
+                notes: matched?.notes || '',
+                keyPoints: q.keyPoints,
+              })
+            : [],
+          correctAnswerText: isFree ? q.modelAnswer : q.options?.[q.correctIndex] || '',
+        };
+      });
       this.aiGenerated = true;
       this.busy = false;
       this.beginQuizSession();
@@ -359,6 +378,12 @@ export class QuizPageView {
     this.currentIdx = 0;
     this.results = [];
     this.currentFeedback = null;
+    this.isRevising = false;
+    this.draftText = '';
+    this.clarifyOpen = false;
+    this.clarifyBusy = false;
+    this.clarifyReply = '';
+    this.clarifyRevised = false;
     this.lockedOut = false;
     this.srsUpdateSummary = null;
     this.startedAt = Date.now();
@@ -390,8 +415,7 @@ export class QuizPageView {
   triggerLockout() {
     this.lockedOut = true;
     playTimeoutTone();
-    // Mark current & remaining unanswered questions as timed-out / missed!
-    const startAt = this.currentFeedback ? this.currentIdx + 1 : this.currentIdx;
+    const startAt = this.currentFeedback && !this.isRevising ? this.currentIdx + 1 : this.currentIdx;
     for (let i = startAt; i < this.questions.length; i += 1) {
       const q = this.questions[i];
       const rec = {
@@ -449,6 +473,7 @@ export class QuizPageView {
     this.currentFeedback = {
       type: 'mcq',
       selectedIdx: optIdx,
+      verdict: passed ? 'correct' : 'incorrect',
       passed,
       whatWasRight: passed ? `Correct! "${correctText}" matches the prompt.` : '',
       whatWentWrong,
@@ -459,52 +484,153 @@ export class QuizPageView {
     this.render();
   }
 
-  async submitFreeResponse(userText) {
-    if (this.lockedOut || this.currentFeedback) return;
+  async submitFreeResponse(userText, { isUpdate = false } = {}) {
+    if (this.lockedOut) return;
+    if (this.currentFeedback && !this.isRevising && !isUpdate) return;
     const q = this.questions[this.currentIdx];
     const clean = (userText || '').trim();
+    const strictness = this.getStrictness();
+    const prevAttempt = this.currentFeedback?.attemptCount || 0;
     let grade;
 
     if (this.aiClient.isConfigured()) {
       this.busy = true;
+      this.busyText = `Grading with ${this.aiClient.getActiveProviderName()} (${this.aiClient.getActiveModelName()})…`;
+      this.draftText = clean;
       this.render();
       try {
         grade = await this.aiClient.gradeFreeResponse({
+          subjectTitle: q.subjectTitle || '',
+          conceptTitle: q.conceptTitle || '',
+          parentBranch: q.parentLabel || '',
           question: q.question,
+          modelAnswer: q.modelAnswer,
+          example: q.example || '',
+          notes: q.notes || '',
+          userAnswer: clean,
+          keyPoints: q.keyPoints || [],
+          strictness,
+        });
+      } catch (err) {
+        const reason = err?.message || 'AI grader request failed';
+        grade = gradeFreeResponseLocally({
+          question: q.question,
+          conceptTitle: q.conceptTitle,
           modelAnswer: q.modelAnswer,
           userAnswer: clean,
           keyPoints: q.keyPoints || [],
+          example: q.example || '',
+          notes: q.notes || '',
+          strictness,
+          fallbackReason: reason,
         });
-      } catch {
-        grade = gradeFreeResponseLocally(clean, q.modelAnswer, q.keyPoints);
+        this.onToast?.(`AI grader failed — used local rubric fallback (${reason.slice(0, 90)})`, { type: 'warn' });
       } finally {
         this.busy = false;
       }
     } else {
-      grade = gradeFreeResponseLocally(clean, q.modelAnswer, q.keyPoints);
+      grade = gradeFreeResponseLocally({
+        question: q.question,
+        conceptTitle: q.conceptTitle,
+        modelAnswer: q.modelAnswer,
+        userAnswer: clean,
+        keyPoints: q.keyPoints || [],
+        example: q.example || '',
+        notes: q.notes || '',
+        strictness,
+      });
     }
+
+    const updatingExisting = this.isRevising || isUpdate;
+    this.isRevising = false;
+    this.clarifyOpen = false;
+    this.clarifyReply = '';
+    this.clarifyRevised = false;
+    this.draftText = clean;
 
     this.currentFeedback = {
       type: 'free',
       userText: clean,
-      passed: Boolean(grade.passed),
-      scorePct: grade.scorePct ?? (grade.passed ? 100 : 30),
-      whatWasRight: grade.whatWasRight || '',
-      whatWentWrong: grade.whatWentWrong || '',
-      missingPoints: grade.missingPoints || [],
-      drillTip: grade.drillTip || '',
+      attemptCount: updatingExisting ? prevAttempt + (isUpdate ? 0 : 1) : 1,
+      ...grade,
       modelAnswer: q.modelAnswer,
+      explanation: q.explanation && q.explanation !== q.modelAnswer ? q.explanation : '',
     };
 
-    this.recordSingleOutcome(q, clean, Boolean(grade.passed), grade.whatWentWrong || '');
+    const failSummary = grade.misconception || grade.whatWentWrong || '';
+    this.recordSingleOutcome(q, clean, Boolean(grade.passed), failSummary, {
+      replaceExisting: updatingExisting,
+      scorePct: grade.scorePct,
+      verdict: grade.verdict,
+    });
     this.render();
+  }
+
+  async submitGradeClarification(followUpText) {
+    const clean = (followUpText || '').trim();
+    if (!clean || !this.currentFeedback || !this.aiClient.isConfigured()) return;
+    const q = this.questions[this.currentIdx];
+    this.clarifyBusy = true;
+    this.render();
+    try {
+      const res = await this.aiClient.clarifyFreeResponseGrade({
+        conceptTitle: q.conceptTitle || '',
+        question: q.question,
+        modelAnswer: q.modelAnswer,
+        userAnswer: this.currentFeedback.userText,
+        currentGrade: this.currentFeedback,
+        studentFollowUp: clean,
+        strictness: this.getStrictness(),
+      });
+      this.clarifyReply = res.reply;
+      this.clarifyRevised = Boolean(res.shouldRevise && res.revisedGrade);
+      if (this.clarifyRevised && res.revisedGrade) {
+        const rev = res.revisedGrade;
+        this.currentFeedback = {
+          ...this.currentFeedback,
+          ...rev,
+          userText: this.currentFeedback.userText,
+          modelAnswer: q.modelAnswer,
+          explanation: this.currentFeedback.explanation,
+        };
+        this.recordSingleOutcome(
+          q,
+          this.currentFeedback.userText,
+          Boolean(rev.passed),
+          rev.misconception || rev.whatWentWrong || '',
+          { replaceExisting: true, scorePct: rev.scorePct, verdict: rev.verdict },
+        );
+        this.onToast?.(`AI revised your grade to ${rev.scorePct}%`);
+      }
+    } catch (err) {
+      this.clarifyReply = `Could not reach AI grader: ${err.message || 'Request failed'}`;
+      this.clarifyRevised = false;
+    } finally {
+      this.clarifyBusy = false;
+      this.render();
+    }
+  }
+
+  startRevision() {
+    if (!this.currentFeedback || this.currentFeedback.type !== 'free') return;
+    this.isRevising = true;
+    this.draftText = this.currentFeedback.userText || '';
+    this.render();
+    requestAnimationFrame(() => {
+      const ta = this.containerEl.querySelector('#freeRespInput');
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    });
   }
 
   overrideFreeResponsePassed() {
     if (!this.currentFeedback || this.currentFeedback.passed) return;
     const last = this.results[this.results.length - 1];
-    if (last) {
+    if (last && last.questionObj === this.questions[this.currentIdx]) {
       last.passed = true;
+      last.verdict = 'correct';
       last.whatWentWrong = '';
       this.store.resolveMissedQuestion(last.questionObj.question);
       if (last.questionObj.mapId && last.questionObj.nodeId) {
@@ -512,18 +638,27 @@ export class QuizPageView {
       }
     }
     this.currentFeedback.passed = true;
+    this.currentFeedback.verdict = 'correct';
     this.currentFeedback.whatWentWrong = 'Marked correct via self-review.';
     this.render();
   }
 
-  recordSingleOutcome(q, userAnswer, passed, whatWentWrong) {
-    this.results.push({
+  recordSingleOutcome(q, userAnswer, passed, whatWentWrong, { replaceExisting = false, scorePct = null, verdict = null } = {}) {
+    const rec = {
       questionObj: q,
       userAnswer,
       passed,
+      scorePct,
+      verdict: verdict || (passed ? 'correct' : 'incorrect'),
       timedOut: false,
       whatWentWrong,
-    });
+    };
+
+    if (replaceExisting && this.results.length && this.results[this.results.length - 1].questionObj === q) {
+      this.results[this.results.length - 1] = rec;
+    } else {
+      this.results.push(rec);
+    }
 
     if (q.mapId && q.nodeId) {
       this.store.advanceNodeFromQuiz(q.mapId, q.nodeId, passed);
@@ -546,6 +681,12 @@ export class QuizPageView {
     } else {
       this.currentIdx += 1;
       this.currentFeedback = null;
+      this.isRevising = false;
+      this.draftText = '';
+      this.clarifyOpen = false;
+      this.clarifyBusy = false;
+      this.clarifyReply = '';
+      this.clarifyRevised = false;
       this.render();
     }
   }
@@ -558,7 +699,7 @@ export class QuizPageView {
     if (!this.lockedOut && scorePct >= 75) playSoftChime();
 
     // Advance Mind Map Spaced Retention (1 step only — NEVER auto-master from 1 quiz!)
-    if (this.sourceType === 'map' && this.sourceId) {
+    if (this.sourceType === 'map' && this.sourceId && !this.subtreeNodeIds) {
       const map = this.store.state.maps[this.sourceId];
       if (map && map.srs?.enabled) {
         const updatedSrs = this.store.recordMapSpacedReview(map.id, {
@@ -650,8 +791,8 @@ export class QuizPageView {
       bodyHtml = `
         <div class="study-empty-card">
           <div class="spinner-ring"></div>
-          <h2>${this.stage === 'running' ? 'Grading Your Free Response…' : 'Building AI Exam Quiz…'}</h2>
-          <p>Using ${escHtml(this.aiClient.getActiveProviderName())} to evaluate concepts &amp; pinpoint exact gaps.</p>
+          <h2>${escHtml(this.busyText || (this.stage === 'running' ? 'Evaluating Your Response…' : 'Building AI Exam Quiz…'))}</h2>
+          <p>Checking conceptual understanding, paraphrases, and exact rubric criteria with ${escHtml(this.aiClient.getActiveProviderName())}.</p>
         </div>
       `;
     } else if (this.stage === 'running') {
@@ -669,7 +810,7 @@ export class QuizPageView {
           <div class="page-subnav">
             <div>
               <h2 class="page-title">Quiz Studio — ${escHtml(pool.title)}</h2>
-              <p class="page-subtitle">Multiple Choice &amp; Free Response with wrong-answer diagnostics, pressure lockout timer, and targeted drilling.</p>
+              <p class="page-subtitle">Multiple Choice &amp; Free Response with conceptual rubric grading, revision loops, pressure timers, and targeted drilling.</p>
             </div>
             ${
               this.stage !== 'setup'
@@ -686,8 +827,23 @@ export class QuizPageView {
   }
 
   renderSetupScreen(pool) {
+    const strictness = this.getStrictness();
+    const strictPreset = getStrictnessPreset(strictness);
+    const aiReady = this.aiClient.isConfigured();
+
     return `
       <div class="quiz-setup-card">
+        ${
+          this.subtreeNodeIds?.length
+            ? `
+              <div class="branch-scope-banner">
+                <span>🌿 <strong>Focused Branch Scope:</strong> ${escHtml(this.branchTitle || 'Selected branch')} (${pool.items.length} concept${pool.items.length === 1 ? '' : 's'})</span>
+                <button type="button" class="banner-link-btn" data-qz="clear-branch-scope">Quiz whole map instead</button>
+              </div>
+            `
+            : ''
+        }
+
         <div class="setup-grid">
           <div class="setup-block">
             <label class="ins-label">Question Format</label>
@@ -696,6 +852,34 @@ export class QuizPageView {
               <button type="button" class="pill-tab ${this.format === 'mcq' ? 'is-active' : ''}" data-qz-fmt="mcq">Multiple Choice</button>
               <button type="button" class="pill-tab ${this.format === 'free' ? 'is-active' : ''}" data-qz-fmt="free">Free Response</button>
             </div>
+          </div>
+
+          <div class="setup-block">
+            <label class="ins-label">Free-Response Grading Rubric</label>
+            <div class="seg-row">
+              ${Object.values(GRADING_STRICTNESS)
+                .map(
+                  (p) => `
+                  <button type="button" class="pill-tab ${strictness === p.id ? 'is-active' : ''}" data-qz-strict="${p.id}" title="${escHtml(p.shortDesc)}">
+                    ${escHtml(p.label)} (${p.passPct}%+)
+                  </button>
+                `,
+                )
+                .join('')}
+            </div>
+            <div class="grader-status-row">
+              <span class="grader-engine-pill ${aiReady ? 'is-ai' : ''}">
+                ${
+                  aiReady
+                    ? `✨ AI Rubric Grader Active: ${escHtml(this.aiClient.getActiveProviderName())} · ${escHtml(this.aiClient.getActiveModelName())}`
+                    : '📏 Smart Local Conceptual Rubric (paraphrases, synonyms & misconception checks)'
+                }
+              </span>
+              <button type="button" class="banner-link-btn" data-qz="open-ai-settings">
+                ${aiReady ? 'Change model / provider' : 'Connect AI for deeper grading ↗'}
+              </button>
+            </div>
+            <span class="form-help">${escHtml(strictPreset.shortDesc)}</span>
           </div>
 
           <div class="setup-block">
@@ -752,7 +936,7 @@ export class QuizPageView {
             Start Quiz (${Math.min(this.questionCount === 999 ? pool.items.length : this.questionCount, pool.items.length)} Questions)
           </button>
           <button type="button" class="btn-soft is-ai" data-qz="start-ai" ${pool.items.length ? '' : 'disabled'}>
-            ✨ Generate AI Exam Quiz ${this.aiClient.isConfigured() ? `(${this.aiClient.getActiveProviderName()})` : '(Connect Claude / OpenAI)'}
+            ✨ Generate AI Exam Quiz ${aiReady ? `(${this.aiClient.getActiveProviderName()})` : '(Connect Claude / OpenAI)'}
           </button>
         </div>
       </div>
@@ -764,6 +948,7 @@ export class QuizPageView {
     const fb = this.currentFeedback;
     const letters = ['A', 'B', 'C', 'D'];
     const scoreSoFar = this.results.filter((r) => r.passed).length;
+    const strictPreset = getStrictnessPreset(this.getStrictness());
 
     const timerHud =
       this.timerMinutes > 0
@@ -800,14 +985,25 @@ export class QuizPageView {
         </div>
       `;
     } else {
+      const showFormControls = !fb || this.isRevising;
+      const textareaValue = this.isRevising ? this.draftText : fb?.userText || this.draftText || '';
       interactionHtml = `
         <form id="freeRespForm" class="free-resp-form">
-          <textarea id="freeRespInput" class="form-control" rows="4" placeholder="Type your full explanation from memory..." ${fb || this.lockedOut ? 'disabled' : ''}>${escHtml(fb?.userText || '')}</textarea>
+          <textarea id="freeRespInput" class="form-control" rows="4" placeholder="Explain in your own words — accurate paraphrasing and examples earn full credit (Ctrl/Cmd+Enter to submit)..." ${!showFormControls || this.lockedOut ? 'disabled' : ''}>${escHtml(textareaValue)}</textarea>
           ${
-            !fb
-              ? `<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
-                   <span class="form-help">${this.aiClient.isConfigured() ? `✨ Graded by ${this.aiClient.getActiveProviderName()} rubric` : 'Graded locally via key-concept rubric'}</span>
-                   <button type="submit" class="btn-primary">Submit &amp; Grade Answer</button>
+            showFormControls
+              ? `<div class="free-resp-actions-row">
+                   <span class="form-help">
+                     ${
+                       this.aiClient.isConfigured()
+                         ? `✨ Graded by ${escHtml(this.aiClient.getActiveProviderName())} (${escHtml(strictPreset.label)} · ${strictPreset.passPct}%+ passes)`
+                         : `📏 Graded by Smart Local Conceptual Rubric (${escHtml(strictPreset.label)} · ${strictPreset.passPct}%+ passes)`
+                     }
+                   </span>
+                   <div class="free-resp-btns">
+                     ${this.isRevising ? `<button type="button" class="btn-soft btn-xs" data-qz="cancel-revise">Cancel</button>` : ''}
+                     <button type="submit" class="btn-primary">${this.isRevising ? 'Re-grade Revised Answer' : 'Submit & Grade Answer'}</button>
+                   </div>
                  </div>`
               : ''
           }
@@ -815,35 +1011,163 @@ export class QuizPageView {
       `;
     }
 
-    const feedbackHtml = fb
-      ? `
-        <div class="quiz-feedback ${fb.passed ? 'is-correct' : 'is-wrong'}">
+    let feedbackHtml = '';
+    if (fb && !this.isRevising) {
+      const verdictClass =
+        fb.passed ? 'is-correct' : fb.verdict === 'partial' ? 'is-partial' : 'is-wrong';
+      const verdictTitle =
+        fb.type === 'mcq'
+          ? fb.passed
+            ? '✓ Correct!'
+            : '✕ Not Quite — Review Gap'
+          : fb.passed
+            ? fb.scorePct >= 90
+              ? '✓ Strong Conceptual Mastery!'
+              : '✓ Solid Recall (Passed)'
+            : fb.verdict === 'partial'
+              ? '◐ Partially Correct — Close!'
+              : '✕ Needs Drilling — Review Rubric';
+
+      const graderBadge =
+        fb.type === 'free'
+          ? fb.source === 'ai'
+            ? `<span class="qf-grader-badge is-ai">✨ ${escHtml(fb.providerName || 'AI')} · ${escHtml(fb.modelName || '')}</span>`
+            : fb.source === 'local-fallback'
+              ? `<span class="qf-grader-badge is-warn">⚠️ Local Fallback</span>`
+              : `<span class="qf-grader-badge">📏 Smart Local Rubric</span>`
+          : '';
+
+      const fallbackNotice =
+        fb.type === 'free' && fb.source === 'local-fallback'
+          ? `
+            <div class="qf-fallback-alert">
+              <div>
+                <strong>AI Grader could not be reached:</strong> ${escHtml(fb.fallbackReason || 'Request failed')}. Graded with local rubric instead.
+              </div>
+              <div class="qf-fallback-btns">
+                <button type="button" class="btn-soft btn-xs" data-qz="retry-ai">↻ Retry AI Grade</button>
+                <button type="button" class="btn-soft btn-xs" data-qz="open-ai-settings">AI Settings</button>
+              </div>
+            </div>
+          `
+          : '';
+
+      const rubricHtml =
+        fb.type === 'free' && Array.isArray(fb.rubric) && fb.rubric.length
+          ? `
+            <div class="qf-rubric-box">
+              <div class="qf-rubric-title">Rubric Breakdown (${escHtml(fb.strictnessLabel || strictPreset.label)} · ${fb.passThreshold || strictPreset.passPct}%+ to pass)</div>
+              <ul class="qf-rubric-list">
+                ${fb.rubric
+                  .map((r) => {
+                    const icon = r.status === 'met' ? '✓' : r.status === 'partial' ? '◐' : '✕';
+                    return `
+                      <li class="qf-rubric-item is-${r.status}">
+                        <span class="qf-rubric-icon" aria-hidden="true">${icon}</span>
+                        <div class="qf-rubric-copy">
+                          <strong>${escHtml(r.criterion)}</strong>
+                          ${r.note ? `<span>${escHtml(r.note)}</span>` : ''}
+                        </div>
+                      </li>
+                    `;
+                  })
+                  .join('')}
+              </ul>
+            </div>
+          `
+          : '';
+
+      const clarifyBoxHtml =
+        fb.type === 'free' && this.aiClient.isConfigured() && (this.clarifyOpen || this.clarifyReply)
+          ? `
+            <div class="qf-clarify-box">
+              ${
+                this.clarifyReply
+                  ? `<div class="qf-clarify-reply ${this.clarifyRevised ? 'is-revised' : ''}">
+                       <strong>${this.clarifyRevised ? '✓ Grade Revised by AI:' : '💬 AI Grader Explanation:'}</strong>
+                       <p>${escHtml(this.clarifyReply)}</p>
+                     </div>`
+                  : ''
+              }
+              <form id="clarifyGradeForm" class="qf-clarify-form">
+                <input id="clarifyGradeInput" type="text" class="form-control" placeholder="Ask why a point was missed or clarify what you meant..." ${this.clarifyBusy ? 'disabled' : ''} required />
+                <button type="submit" class="btn-soft btn-xs" ${this.clarifyBusy ? 'disabled' : ''}>
+                  ${this.clarifyBusy ? 'Checking…' : 'Ask AI'}
+                </button>
+              </form>
+            </div>
+          `
+          : '';
+
+      feedbackHtml = `
+        <div class="quiz-feedback ${verdictClass}">
           <div class="qf-head">
-            <strong>${fb.passed ? '✓ Solid Recall!' : '✕ Needs Drilling — What Went Wrong:'}</strong>
-            ${fb.type === 'free' ? `<span class="qf-score-pill">${fb.scorePct}% concept match</span>` : ''}
+            <div class="qf-head-left">
+              <strong>${verdictTitle}</strong>
+              ${fb.attemptCount > 1 ? `<span class="qf-attempt-pill">Attempt ${fb.attemptCount}</span>` : ''}
+            </div>
+            <div class="qf-head-right">
+              ${graderBadge}
+              ${fb.type === 'free' ? `<span class="qf-score-pill">${fb.scorePct}%</span>` : ''}
+            </div>
           </div>
-          ${fb.whatWasRight ? `<p>${escHtml(fb.whatWasRight)}</p>` : ''}
-          ${!fb.passed && fb.whatWentWrong ? `<p class="qf-wrong-detail"><strong>Gap identified:</strong> ${escHtml(fb.whatWentWrong)}</p>` : ''}
+
+          ${fallbackNotice}
+          ${fb.whatWasRight ? `<p class="qf-right-line">${escHtml(fb.whatWasRight)}</p>` : ''}
           ${
-            fb.missingPoints?.length && !fb.passed
-              ? `<div class="qf-missing-chips"><span>Missing key terms:</span> ${fb.missingPoints.map((p) => `<span class="missing-chip">${escHtml(p)}</span>`).join('')}</div>`
+            fb.misconception
+              ? `<div class="qf-misconception-box"><strong>⚠️ Misconception Detected:</strong> ${escHtml(fb.misconception)}</div>`
               : ''
           }
+          ${
+            fb.whatWentWrong
+              ? `<p class="qf-wrong-detail"><strong>${fb.passed ? 'Polish to 100%:' : 'Gap identified:'}</strong> ${escHtml(fb.whatWentWrong)}</p>`
+              : ''
+          }
+
+          ${rubricHtml}
+
+          ${
+            fb.missingPoints?.length && !fb.rubric?.length && !fb.passed
+              ? `<div class="qf-missing-chips"><span>Missing concepts:</span> ${fb.missingPoints.map((p) => `<span class="missing-chip">${escHtml(p)}</span>`).join('')}</div>`
+              : ''
+          }
+
+          ${
+            fb.improvedExample
+              ? `<div class="qf-upgrade-box"><strong>✨ Upgraded Version of Your Answer:</strong> ${escHtml(fb.improvedExample)}</div>`
+              : ''
+          }
+
           ${fb.modelAnswer ? `<div class="qf-model-box"><strong>Model Answer:</strong> ${escHtml(fb.modelAnswer)}</div>` : ''}
+          ${fb.drillTip ? `<p class="qf-drill-tip"><strong>💡 Study Tip:</strong> ${escHtml(fb.drillTip)}</p>` : ''}
           ${fb.explanation ? `<p class="qf-explain">${escHtml(fb.explanation)}</p>` : ''}
+
+          ${clarifyBoxHtml}
+
           <div class="qf-actions">
             ${
-              fb.type === 'free' && !fb.passed
-                ? `<button type="button" class="btn-soft btn-xs" data-qz="override-pass">I captured the right idea — mark correct</button>`
+              fb.type === 'free'
+                ? `<button type="button" class="btn-soft btn-xs" data-qz="revise">✏️ Revise &amp; Re-grade</button>`
                 : ''
             }
-            <button type="button" class="btn-primary" data-qz="next">
+            ${
+              fb.type === 'free' && this.aiClient.isConfigured()
+                ? `<button type="button" class="btn-soft btn-xs" data-qz="toggle-clarify">💬 ${this.clarifyOpen ? 'Hide AI Ask' : 'Ask AI / Clarify'}</button>`
+                : ''
+            }
+            ${
+              fb.type === 'free' && !fb.passed
+                ? `<button type="button" class="btn-soft btn-xs" data-qz="override-pass">✓ Mark Correct (Self-Review)</button>`
+                : ''
+            }
+            <button type="button" class="btn-primary qf-next-btn" data-qz="next">
               ${this.currentIdx + 1 >= this.questions.length ? 'Finish & View Diagnosis →' : 'Next Question →'}
             </button>
           </div>
         </div>
-      `
-      : '';
+      `;
+    }
 
     return `
       ${timerHud}
@@ -852,6 +1176,11 @@ export class QuizPageView {
           <span class="quiz-badge ${this.aiGenerated ? 'is-ai' : ''}">${q.type === 'free' ? '✍️ Free Response' : '☑️ Multiple Choice'}</span>
           <span class="study-counter">Question ${this.currentIdx + 1} of ${this.questions.length} · Score ${scoreSoFar}</span>
         </div>
+        ${
+          q.type === 'free'
+            ? `<span class="study-counter">Rubric: ${escHtml(strictPreset.label)} (${strictPreset.passPct}%+)</span>`
+            : ''
+        }
       </div>
       <div class="study-progress-track">
         <div class="study-progress-fill" style="width:${Math.round(((this.currentIdx + 1) / this.questions.length) * 100)}%"></div>
@@ -901,7 +1230,7 @@ export class QuizPageView {
                       <div class="missed-diag-card">
                         <div class="md-head">
                           <strong>${escHtml(m.questionObj.conceptTitle || 'Concept')}</strong>
-                          <span class="md-type">${m.timedOut ? '⏱ Timed Out' : m.questionObj.type === 'free' ? 'Free Response' : 'MCQ'}</span>
+                          <span class="md-type">${m.timedOut ? '⏱ Timed Out' : m.questionObj.type === 'free' ? `Free Response${Number.isFinite(m.scorePct) ? ` · ${m.scorePct}%` : ''}` : 'MCQ'}</span>
                         </div>
                         <p class="md-q">${escHtml(m.questionObj.question)}</p>
                         <p class="md-yours"><strong>Your answer:</strong> ${escHtml(m.userAnswer)}</p>
@@ -939,6 +1268,8 @@ export class QuizPageView {
       b.addEventListener('click', () => {
         this.stopTimer();
         this.sourceType = 'missed';
+        this.subtreeNodeIds = null;
+        this.branchTitle = '';
         this.stage = 'setup';
         this.render();
       });
@@ -949,6 +1280,8 @@ export class QuizPageView {
         this.sourceType = 'map';
         this.sourceId = b.dataset.qzMap;
         this.labelFilter = 'all';
+        this.subtreeNodeIds = null;
+        this.branchTitle = '';
         this.stage = 'setup';
         this.render();
       });
@@ -959,6 +1292,8 @@ export class QuizPageView {
         this.sourceType = 'custom';
         this.sourceId = b.dataset.qzDeck;
         this.labelFilter = 'all';
+        this.subtreeNodeIds = null;
+        this.branchTitle = '';
         this.stage = 'setup';
         this.render();
       });
@@ -967,6 +1302,12 @@ export class QuizPageView {
     this.containerEl.querySelectorAll('[data-qz-fmt]').forEach((b) => {
       b.addEventListener('click', () => {
         this.format = b.dataset.qzFmt;
+        this.render();
+      });
+    });
+    this.containerEl.querySelectorAll('[data-qz-strict]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this.setStrictness(b.dataset.qzStrict);
         this.render();
       });
     });
@@ -997,10 +1338,26 @@ export class QuizPageView {
       b.addEventListener('click', () => this.answerMcq(Number(b.dataset.qzOpt)));
     });
 
-    this.containerEl.querySelector('#freeRespForm')?.addEventListener('submit', (e) => {
+    const freeForm = this.containerEl.querySelector('#freeRespForm');
+    const freeInput = this.containerEl.querySelector('#freeRespInput');
+    freeInput?.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        freeForm?.requestSubmit();
+      }
+    });
+    freeForm?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const val = this.containerEl.querySelector('#freeRespInput')?.value || '';
+      const val = freeInput?.value || '';
       this.submitFreeResponse(val);
+    });
+
+    this.containerEl.querySelector('#clarifyGradeForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = this.containerEl.querySelector('#clarifyGradeInput');
+      if (input?.value.trim()) {
+        this.submitGradeClarification(input.value);
+      }
     });
 
     this.containerEl.querySelectorAll('[data-qz]').forEach((b) => {
@@ -1010,7 +1367,26 @@ export class QuizPageView {
         else if (act === 'start-ai') this.startAiQuiz();
         else if (act === 'next') this.nextQuestion();
         else if (act === 'override-pass') this.overrideFreeResponsePassed();
-        else if (act === 'drill-missed') this.drillMissedFromResults();
+        else if (act === 'revise') this.startRevision();
+        else if (act === 'cancel-revise') {
+          this.isRevising = false;
+          this.render();
+        } else if (act === 'retry-ai' && this.currentFeedback) {
+          this.submitFreeResponse(this.currentFeedback.userText, { isUpdate: true });
+        } else if (act === 'toggle-clarify') {
+          this.clarifyOpen = !this.clarifyOpen;
+          this.render();
+          if (this.clarifyOpen) {
+            requestAnimationFrame(() => this.containerEl.querySelector('#clarifyGradeInput')?.focus());
+          }
+        } else if (act === 'open-ai-settings') {
+          this.onOpenSettings?.('ai');
+        } else if (act === 'clear-branch-scope') {
+          this.subtreeNodeIds = null;
+          this.branchTitle = '';
+          this.labelFilter = 'all';
+          this.render();
+        } else if (act === 'drill-missed') this.drillMissedFromResults();
         else if (act === 'retake') this.startLocalQuiz();
         else if (act === 'back-setup') {
           this.stopTimer();

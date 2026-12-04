@@ -1,5 +1,6 @@
 import { THEMES } from './data.js';
 import { AI_PROVIDERS } from './ai.js';
+import { GRADING_STRICTNESS } from './grader.js';
 import { SRS_INTERVALS, formatDueBadge } from './srs.js';
 
 function escHtml(str) {
@@ -215,6 +216,26 @@ export class SettingsPageView {
             <button type="submit" class="btn-primary">Save &amp; Use ${escHtml(prov.short)}</button>
           </div>
         </form>
+      </div>
+
+      <div class="settings-card">
+        <div class="settings-card-head">
+          <h3>Free-Response Grading Rubric</h3>
+          <p>Controls how strictly both the AI rubric grader and offline conceptual grader score written Quiz answers. Valid paraphrases always earn full credit.</p>
+        </div>
+        <div class="seg-row">
+          ${Object.values(GRADING_STRICTNESS)
+            .map((p) => {
+              const active = (this.store.state.settings.gradingStrictness || 'balanced') === p.id;
+              return `
+                <button type="button" class="pill-tab ${active ? 'is-active' : ''}" data-set-strictness="${p.id}">
+                  ${escHtml(p.label)} (${p.passPct}%+ passes)
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+        <p class="form-help mt-8">${escHtml((GRADING_STRICTNESS[this.store.state.settings.gradingStrictness || 'balanced'] || GRADING_STRICTNESS.balanced).shortDesc)}</p>
       </div>
     `;
   }
@@ -508,6 +529,15 @@ npx wrangler deploy</pre>
     });
 
     // AI API section
+    this.containerEl.querySelectorAll('[data-set-strictness]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const level = b.dataset.setStrictness;
+        this.store.updateSettings({ gradingStrictness: level });
+        this.onToast?.(`Grading rubric set to ${GRADING_STRICTNESS[level]?.label || level}`);
+        this.render();
+      });
+    });
+
     this.containerEl.querySelectorAll('[data-set-prov]').forEach((b) => {
       b.addEventListener('click', () => {
         this.selectedAiProvider = b.dataset.setProv;
